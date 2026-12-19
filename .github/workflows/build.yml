@@ -1,15 +1,3 @@
-MainActivity.kt:635:5 'public' function exposes its 'private-in-file' parameter type PeriodSummary
-```[span_1](start_span)[span_1](end_span)
-
-### Root Cause
-`PeriodSummary` (and `PendingExport`) were declared as `private data class`, while `PeriodReportScreen(summary: PeriodSummary, ...)` is a `public` composable function. Kotlin does not allow a public function to accept a `private` parameter type[span_2](start_span)[span_2](end_span).
-
-### Fix Applied
-Removed `private` from both `PendingExport` and `PeriodSummary` in `MainActivity.kt`. Everything else—Android SDK setup, Room/KSP processing, manifest, resources, and Apache POI—compiled without errors[span_3](start_span)[span_3](end_span).
-
-### Copy-Paste `.github/workflows/build.yml`
-
-```yaml
 name: Build Km_Maintenance APK
 
 on:
@@ -695,7 +683,7 @@ jobs:
                               qStart to (qStart + 2)
                           }
                           "Half-Yearly" -> if (selectedMonth <= 6) 1 to 6 else 7 to 12
-                          else -> 1 to 12 // Annual
+                          else -> 1 to 12
                       }
                       val rows = dao.getReportsInRange(selectedYear, startM, endM)
                       if (rows.isEmpty()) {
@@ -1130,7 +1118,7 @@ jobs:
                               textAlign = TextAlign.Center,
                               modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
                           )
-                          Divider()
+                          HorizontalDivider()
                           Spacer(Modifier.height(8.dp))
                           LazyColumn(modifier = Modifier.weight(1f)) {
                               items(entries.indices.toList()) { idx ->
