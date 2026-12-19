@@ -23,7 +23,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Prepare Android SDK (avoid setup-android sdkmanager exit 1)
+      - name: Prepare Android SDK
         run: |
           set -e
           mkdir -p "$ANDROID_HOME/licenses"
@@ -94,8 +94,8 @@ jobs:
                   applicationId = "com.example.km_maintenance"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "1.1"
               }
 
               buildTypes {
@@ -205,14 +205,15 @@ jobs:
           import android.content.Context
           import androidx.room.*
           import kotlinx.coroutines.flow.Flow
+          import org.json.JSONArray
+          import org.json.JSONObject
 
           @Entity(tableName = "maintenance_reports")
           data class MaintenanceReport(
-              @PrimaryKey(autoGenerate = true) val id: Long = 0,
+              @PrimaryKey val dateString: String,
               val year: Int,
               val month: Int,
               val day: Int,
-              val dateString: String,
               val title: String = "",
               val entriesJson: String = "[]",
               val isTabular: Boolean = false,
@@ -227,13 +228,42 @@ jobs:
               val status: String = "Completed"
           )
 
+          object EntryCodec {
+              fun encode(entries: List<ReportEntry>): String {
+                  val arr = JSONArray()
+                  entries.forEachIndexed { i, e ->
+                      val obj = JSONObject()
+                      obj.put("slNo", i + 1)
+                      obj.put("description", e.description)
+                      obj.put("remarks", e.remarks)
+                      obj.put("status", e.status)
+                      arr.put(obj)
+                  }
+                  return arr.toString()
+              }
+
+              fun decode(json: String): List<ReportEntry> {
+                  return try {
+                      val arr = JSONArray(json)
+                      (0 until arr.length()).map { i ->
+                          val obj = arr.getJSONObject(i)
+                          ReportEntry(
+                              slNo = obj.optInt("slNo", i + 1),
+                              description = obj.optString("description", ""),
+                              remarks = obj.optString("remarks", ""),
+                              status = obj.optString("status", "Completed")
+                          )
+                      }
+                  } catch (_: Exception) {
+                      emptyList()
+                  }
+              }
+          }
+
           @Dao
           interface ReportDao {
-              @Query("SELECT DISTINCT year FROM maintenance_reports ORDER BY year DESC")
-              fun getAllYears(): Flow<List<Int>>
-
               @Query("SELECT * FROM maintenance_reports WHERE year = :year AND month = :month ORDER BY day ASC")
-              fun getReportsByYearAndMonth(year: Int, month: Int): Flow<List<MaintenanceReport>>
+              fun observeMonthReports(year: Int, month: Int): Flow<List<MaintenanceReport>>
 
               @Query("SELECT * FROM maintenance_reports WHERE dateString = :date LIMIT 1")
               suspend fun getReportByDate(date: String): MaintenanceReport?
@@ -242,7 +272,7 @@ jobs:
               suspend fun getReportsInRange(year: Int, startMonth: Int, endMonth: Int): List<MaintenanceReport>
 
               @Insert(onConflict = OnConflictStrategy.REPLACE)
-              suspend fun upsertReport(report: MaintenanceReport): Long
+              suspend fun upsertReport(report: MaintenanceReport)
           }
 
           @Database(entities = [MaintenanceReport::class], version = 1, exportSchema = false)
@@ -273,6 +303,7 @@ jobs:
           import android.graphics.Color
           import android.graphics.Paint
           import android.graphics.pdf.PdfDocument
+          import android.net.Uri
           import androidx.core.content.FileProvider
           import com.example.km_maintenance.data.ReportEntry
           import org.apache.poi.xssf.usermodel.XSSFWorkbook
@@ -280,30 +311,22 @@ jobs:
           import org.apache.poi.xwpf.usermodel.XWPFDocument
           import java.io.File
           import java.io.FileOutputStream
+          import java.io.OutputStream
 
           object ReportExporter {
 
-              private fun getReportFolder(context: Context, year: Int, monthName: String): File {
-                  val dir = File(context.getExternalFilesDir(null), "Km_Maintenance/$year/$monthName")
-                  if (!dir.exists()) dir.mkdirs()
-                  return dir
-              }
-
-              fun exportPdf(
-                  context: Context,
+              fun writePdfToStream(
+                  out: OutputStream,
                   reportTitle: String,
                   subtitle: String,
                   entries: List<ReportEntry>,
-                  asTable: Boolean,
-                  year: Int,
-                  monthName: String,
-                  fileName: String
-              ): File {
-                  val file = File(getReportFolder(context, year, monthName), "$fileName.pdf")
+                  asTable: Boolean
+              ) {
                   val pdfDocument = PdfDocument()
-                  val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-                  val page = pdfDocument.startPage(pageInfo)
-                  val canvas: Canvas = page.canvas
+                  var pageNum = 1
+                  var pageInfo = PdfDocument.PageInfo.Builder(595, 842, pageNum).create()
+                  var page = pdfDocument.startPage(pageInfo)
+                  var canvas: Canvas = page.canvas
 
                   val titlePaint = Paint().apply {
                       color = Color.BLACK
@@ -313,16 +336,17 @@ jobs:
                   }
                   val subPaint = Paint().apply {
                       color = Color.DKGRAY
-                      textSize = 12f
+                      textSize = 11f
                       textAlign = Paint.Align.CENTER
                   }
                   val bodyPaint = Paint().apply {
                       color = Color.BLACK
-                      textSize = 12f
+                      textSize = 11f
                   }
                   val linePaint = Paint().apply {
                       color = Color.GRAY
                       strokeWidth = 1f
+                      style = Paint.Style.STROKE
                   }
 
                   canvas.drawText(reportTitle.ifBlank { "Maintenance Report" }, 297.5f, 50f, titlePaint)
@@ -330,55 +354,64 @@ jobs:
 
                   var y = 110f
                   if (asTable) {
-                      linePaint.style = Paint.Style.STROKE
                       canvas.drawRect(40f, y - 15f, 555f, y + 10f, linePaint)
                       bodyPaint.isFakeBoldText = true
-                      canvas.drawText("S.No", 50f, y, bodyPaint)
+                      canvas.drawText("S.No", 48f, y, bodyPaint)
                       canvas.drawText("Work Description", 100f, y, bodyPaint)
                       canvas.drawText("Status", 420f, y, bodyPaint)
                       canvas.drawText("Remarks", 490f, y, bodyPaint)
-                      y += 25f
+                      y += 24f
                       bodyPaint.isFakeBoldText = false
 
                       entries.forEach { entry ->
+                          if (y > 790f) {
+                              pdfDocument.finishPage(page)
+                              pageNum++
+                              pageInfo = PdfDocument.PageInfo.Builder(595, 842, pageNum).create()
+                              page = pdfDocument.startPage(pageInfo)
+                              canvas = page.canvas
+                              y = 60f
+                          }
                           canvas.drawRect(40f, y - 15f, 555f, y + 10f, linePaint)
-                          canvas.drawText("${entry.slNo}", 55f, y, bodyPaint)
-                          canvas.drawText(entry.description.take(45), 100f, y, bodyPaint)
-                          canvas.drawText(entry.status, 420f, y, bodyPaint)
+                          canvas.drawText("${entry.slNo}", 52f, y, bodyPaint)
+                          canvas.drawText(entry.description.take(46), 100f, y, bodyPaint)
+                          canvas.drawText(entry.status.take(10), 420f, y, bodyPaint)
                           canvas.drawText(entry.remarks.take(12), 490f, y, bodyPaint)
-                          y += 25f
+                          y += 24f
                       }
                   } else {
                       entries.forEach { entry ->
+                          if (y > 780f) {
+                              pdfDocument.finishPage(page)
+                              pageNum++
+                              pageInfo = PdfDocument.PageInfo.Builder(595, 842, pageNum).create()
+                              page = pdfDocument.startPage(pageInfo)
+                              canvas = page.canvas
+                              y = 60f
+                          }
                           canvas.drawText("${entry.slNo}.  ${entry.description}", 50f, y, bodyPaint)
                           if (entry.remarks.isNotBlank()) {
-                              y += 16f
-                              subPaint.textAlign = Paint.Align.LEFT
-                              canvas.drawText("     Remarks: ${entry.remarks}", 50f, y, subPaint)
+                              y += 15f
+                              val remPaint = Paint(subPaint).apply { textAlign = Paint.Align.LEFT }
+                              canvas.drawText("     Remarks: ${entry.remarks}", 50f, y, remPaint)
                           }
-                          y += 24f
+                          y += 22f
                       }
                   }
 
                   pdfDocument.finishPage(page)
-                  FileOutputStream(file).use { pdfDocument.writeTo(it) }
+                  pdfDocument.writeTo(out)
                   pdfDocument.close()
-                  return file
               }
 
-              fun exportWord(
-                  context: Context,
+              fun writeWordToStream(
+                  out: OutputStream,
                   reportTitle: String,
                   subtitle: String,
                   entries: List<ReportEntry>,
-                  asTable: Boolean,
-                  year: Int,
-                  monthName: String,
-                  fileName: String
-              ): File {
-                  val file = File(getReportFolder(context, year, monthName), "$fileName.docx")
+                  asTable: Boolean
+              ) {
                   val doc = XWPFDocument()
-
                   doc.createParagraph().apply {
                       alignment = ParagraphAlignment.CENTER
                       createRun().apply {
@@ -397,10 +430,9 @@ jobs:
 
                   if (asTable) {
                       val table = doc.createTable(entries.size + 1, 4)
-                      table.getRow(0).getCell(0).text = "S.No"
-                      table.getRow(0).getCell(1).text = "Work Description"
-                      table.getRow(0).getCell(2).text = "Status"
-                      table.getRow(0).getCell(3).text = "Remarks"
+                      listOf("S.No", "Work Description", "Status", "Remarks").forEachIndexed { idx, h ->
+                          table.getRow(0).getCell(idx).text = h
+                      }
                       entries.forEachIndexed { idx, e ->
                           val row = table.getRow(idx + 1)
                           row.getCell(0).text = e.slNo.toString()
@@ -410,34 +442,27 @@ jobs:
                       }
                   } else {
                       entries.forEach { e ->
-                          doc.createParagraph().createRun().setText("${e.slNo}. ${e.description}")
+                          val line = if (e.remarks.isNotBlank()) "${e.slNo}. ${e.description} (${e.remarks})" else "${e.slNo}. ${e.description}"
+                          doc.createParagraph().createRun().setText(line)
                       }
                   }
-
-                  FileOutputStream(file).use { doc.write(it) }
+                  doc.write(out)
                   doc.close()
-                  return file
               }
 
-              fun exportExcel(
-                  context: Context,
+              fun writeExcelToStream(
+                  out: OutputStream,
                   reportTitle: String,
-                  entries: List<ReportEntry>,
-                  year: Int,
-                  monthName: String,
-                  fileName: String
-              ): File {
-                  val file = File(getReportFolder(context, year, monthName), "$fileName.xlsx")
+                  entries: List<ReportEntry>
+              ) {
                   val workbook = XSSFWorkbook()
                   val sheet = workbook.createSheet("Maintenance Report")
-
-                  sheet.createRow(0).createCell(0).setCellValue(reportTitle)
+                  sheet.createRow(0).createCell(0).setCellValue(reportTitle.ifBlank { "Maintenance Report" })
 
                   val headerRow = sheet.createRow(2)
                   listOf("S.No", "Work Description", "Status", "Remarks").forEachIndexed { i, h ->
                       headerRow.createCell(i).setCellValue(h)
                   }
-
                   entries.forEachIndexed { idx, e ->
                       val row = sheet.createRow(idx + 3)
                       row.createCell(0).setCellValue(e.slNo.toDouble())
@@ -445,18 +470,50 @@ jobs:
                       row.createCell(2).setCellValue(e.status)
                       row.createCell(3).setCellValue(e.remarks)
                   }
-
-                  FileOutputStream(file).use { workbook.write(it) }
+                  workbook.write(out)
                   workbook.close()
-                  return file
               }
 
-              fun shareFile(context: Context, file: File, mimeType: String) {
+              fun saveToUri(
+                  context: Context,
+                  uri: Uri,
+                  format: String,
+                  title: String,
+                  subtitle: String,
+                  entries: List<ReportEntry>,
+                  asTable: Boolean
+              ): Boolean {
+                  return try {
+                      context.contentResolver.openOutputStream(uri)?.use { out ->
+                          when (format) {
+                              "pdf" -> writePdfToStream(out, title, subtitle, entries, asTable)
+                              "doc" -> writeWordToStream(out, title, subtitle, entries, asTable)
+                              "xls" -> writeExcelToStream(out, title, entries)
+                          }
+                      }
+                      true
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+
+              fun shareTempPdf(
+                  context: Context,
+                  title: String,
+                  subtitle: String,
+                  entries: List<ReportEntry>,
+                  asTable: Boolean
+              ) {
+                  val dir = File(context.cacheDir, "reports").apply { mkdirs() }
+                  val file = File(dir, "${title.ifBlank { "Km_Mtc_Report" }.replace(" ", "_")}.pdf")
+                  FileOutputStream(file).use { out ->
+                      writePdfToStream(out, title, subtitle, entries, asTable)
+                  }
                   val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                   val intent = Intent(Intent.ACTION_SEND).apply {
-                      type = mimeType
+                      type = "application/pdf"
                       putExtra(Intent.EXTRA_STREAM, uri)
-                      putExtra(Intent.EXTRA_SUBJECT, file.nameWithoutExtension)
+                      putExtra(Intent.EXTRA_SUBJECT, title)
                       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                   }
                   context.startActivity(Intent.createChooser(intent, "Share Report via"))
@@ -470,19 +527,21 @@ jobs:
           import android.os.Bundle
           import android.widget.Toast
           import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
           import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
           import androidx.compose.foundation.background
           import androidx.compose.foundation.border
           import androidx.compose.foundation.clickable
           import androidx.compose.foundation.layout.*
           import androidx.compose.foundation.lazy.LazyColumn
-          import androidx.compose.foundation.lazy.grid.GridCells
-          import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
           import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.shape.CircleShape
           import androidx.compose.foundation.shape.RoundedCornerShape
           import androidx.compose.material.icons.Icons
           import androidx.compose.material.icons.filled.Add
           import androidx.compose.material.icons.filled.ArrowBack
+          import androidx.compose.material.icons.filled.Edit
           import androidx.compose.material.icons.filled.Share
           import androidx.compose.material3.*
           import androidx.compose.runtime.*
@@ -494,12 +553,31 @@ jobs:
           import androidx.compose.ui.text.style.TextAlign
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
+          import com.example.km_maintenance.data.AppDatabase
+          import com.example.km_maintenance.data.EntryCodec
+          import com.example.km_maintenance.data.MaintenanceReport
           import com.example.km_maintenance.data.ReportEntry
           import com.example.km_maintenance.utils.ReportExporter
+          import kotlinx.coroutines.launch
           import java.time.LocalDate
           import java.time.Month
           import java.time.format.TextStyle
           import java.util.*
+
+          private data class PendingExport(
+              val format: String,
+              val title: String,
+              val subtitle: String,
+              val entries: List<ReportEntry>,
+              val asTable: Boolean
+          )
+
+          private data class PeriodSummary(
+              val periodName: String,
+              val subtitle: String,
+              val title: String,
+              val entries: List<ReportEntry>
+          )
 
           class MainActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -514,37 +592,219 @@ jobs:
 
           @Composable
           fun KmMaintenanceApp() {
+              val context = LocalContext.current
+              val scope = rememberCoroutineScope()
+              val dao = remember { AppDatabase.getDatabase(context).reportDao() }
+
               val today = remember { LocalDate.now() }
               var selectedYear by remember { mutableStateOf(today.year) }
               var selectedMonth by remember { mutableStateOf(today.monthValue) }
-              var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
 
-              val reportsMap = remember { mutableStateMapOf<LocalDate, Pair<String, MutableList<ReportEntry>>>() }
+              val monthReports by dao.observeMonthReports(selectedYear, selectedMonth)
+                  .collectAsState(initial = emptyList())
+              val reportByDay = remember(monthReports) { monthReports.associateBy { it.day } }
 
-              if (selectedDate == null) {
+              var activeReport by remember { mutableStateOf<MaintenanceReport?>(null) }
+              var isEditMode by remember { mutableStateOf(false) }
+              var periodSummary by remember { mutableStateOf<PeriodSummary?>(null) }
+              var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
+
+              val createDocLauncher = rememberLauncherForActivityResult(
+                  ActivityResultContracts.CreateDocument("*/*")
+              ) { uri ->
+                  val exp = pendingExport
+                  pendingExport = null
+                  if (uri != null && exp != null) {
+                      val ok = ReportExporter.saveToUri(
+                          context = context,
+                          uri = uri,
+                          format = exp.format,
+                          title = exp.title,
+                          subtitle = exp.subtitle,
+                          entries = exp.entries,
+                          asTable = exp.asTable
+                      )
+                      Toast.makeText(
+                          context,
+                          if (ok) "Saved successfully!" else "Failed to save file",
+                          Toast.LENGTH_SHORT
+                      ).show()
+                  }
+              }
+
+              fun launchSavePicker(
+                  format: String,
+                  defaultName: String,
+                  mime: String,
+                  title: String,
+                  subtitle: String,
+                  entries: List<ReportEntry>,
+                  asTable: Boolean
+              ) {
+                  pendingExport = PendingExport(format, title, subtitle, entries, asTable)
+                  createDocLauncher.launch("$defaultName.$format".let {
+                      when (format) {
+                          "doc" -> "${defaultName}.docx"
+                          "xls" -> "${defaultName}.xlsx"
+                          else -> "${defaultName}.pdf"
+                      }
+                  })
+              }
+
+              fun openDate(date: LocalDate, forceEdit: Boolean = false) {
+                  scope.launch {
+                      val existing = dao.getReportByDate(date.toString())
+                      if (existing != null) {
+                          activeReport = existing
+                          isEditMode = forceEdit
+                      } else {
+                          val draft = MaintenanceReport(
+                              dateString = date.toString(),
+                              year = date.year,
+                              month = date.monthValue,
+                              day = date.dayOfMonth,
+                              title = "",
+                              entriesJson = EntryCodec.encode(listOf(ReportEntry(1, ""))),
+                              isTabular = false,
+                              isFinalized = false
+                          )
+                          activeReport = draft
+                          isEditMode = true
+                      }
+                  }
+              }
+
+              fun buildPeriodReport(period: String) {
+                  scope.launch {
+                      val (startM, endM) = when (period) {
+                          "Monthly" -> selectedMonth to selectedMonth
+                          "Quarterly" -> {
+                              val qStart = ((selectedMonth - 1) / 3) * 3 + 1
+                              qStart to (qStart + 2)
+                          }
+                          "Half-Yearly" -> if (selectedMonth <= 6) 1 to 6 else 7 to 12
+                          else -> 1 to 12 // Annual
+                      }
+                      val rows = dao.getReportsInRange(selectedYear, startM, endM)
+                      if (rows.isEmpty()) {
+                          Toast.makeText(context, "No reports found for $period ($selectedYear)", Toast.LENGTH_SHORT).show()
+                          return@launch
+                      }
+                      val merged = mutableListOf<ReportEntry>()
+                      var counter = 1
+                      rows.forEach { rep ->
+                          val decoded = EntryCodec.decode(rep.entriesJson)
+                          if (decoded.isEmpty() && rep.title.isNotBlank()) {
+                              merged.add(ReportEntry(counter++, "[${rep.dateString}] ${rep.title}"))
+                          } else {
+                              decoded.forEach { e ->
+                                  if (e.description.isNotBlank() || e.remarks.isNotBlank()) {
+                                      merged.add(
+                                          ReportEntry(
+                                              slNo = counter++,
+                                              description = "[${rep.dateString}] ${e.description}",
+                                              remarks = e.remarks,
+                                              status = e.status
+                                          )
+                                      )
+                                  }
+                              }
+                          }
+                      }
+                      val mLabel = Month.of(selectedMonth).getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                      val sub = when (period) {
+                          "Monthly" -> "$mLabel $selectedYear (${rows.size} day(s) included)"
+                          "Quarterly" -> "Q${((selectedMonth - 1) / 3) + 1} $selectedYear (${rows.size} day(s) included)"
+                          "Half-Yearly" -> "${if (selectedMonth <= 6) "H1" else "H2"} $selectedYear (${rows.size} day(s) included)"
+                          else -> "Annual $selectedYear (${rows.size} day(s) included)"
+                      }
+                      periodSummary = PeriodSummary(
+                          periodName = period,
+                          subtitle = sub,
+                          title = "Km_Maintenance - $period Report",
+                          entries = merged
+                      )
+                  }
+              }
+
+              if (periodSummary != null) {
+                  PeriodReportScreen(
+                      summary = periodSummary!!,
+                      onBack = { periodSummary = null },
+                      onExport = { fmt, asTable ->
+                          val s = periodSummary!!
+                          launchSavePicker(
+                              format = fmt,
+                              defaultName = "Km_Mtc_${s.periodName}_$selectedYear",
+                              mime = "*/*",
+                              title = s.title,
+                              subtitle = s.subtitle,
+                              entries = s.entries,
+                              asTable = asTable
+                          )
+                      },
+                      onShare = { asTable ->
+                          val s = periodSummary!!
+                          ReportExporter.shareTempPdf(context, s.title, s.subtitle, s.entries, asTable)
+                      }
+                  )
+              } else if (activeReport != null) {
+                  DailyReportScreen(
+                      report = activeReport!!,
+                      editMode = isEditMode,
+                      onToggleEdit = { isEditMode = true },
+                      onSave = { updated, finalize ->
+                          scope.launch {
+                              val toSave = updated.copy(
+                                  isFinalized = finalize || updated.isFinalized,
+                                  lastUpdated = System.currentTimeMillis()
+                              )
+                              dao.upsertReport(toSave)
+                              activeReport = toSave
+                              if (finalize) {
+                                  Toast.makeText(context, "Report Created & Saved!", Toast.LENGTH_SHORT).show()
+                                  activeReport = null
+                              }
+                          }
+                      },
+                      onBack = { updated ->
+                          scope.launch {
+                              dao.upsertReport(updated.copy(lastUpdated = System.currentTimeMillis()))
+                              activeReport = null
+                          }
+                      },
+                      onExport = { fmt, rep, entries ->
+                          launchSavePicker(
+                              format = fmt,
+                              defaultName = "Km_Mtc_${rep.dateString}",
+                              mime = "*/*",
+                              title = rep.title,
+                              subtitle = "Date: ${rep.dateString}",
+                              entries = entries,
+                              asTable = rep.isTabular
+                          )
+                      },
+                      onShare = { rep, entries ->
+                          ReportExporter.shareTempPdf(
+                              context = context,
+                              title = rep.title,
+                              subtitle = "Date: ${rep.dateString}",
+                              entries = entries,
+                              asTable = rep.isTabular
+                          )
+                      }
+                  )
+              } else {
                   FolderCalendarScreen(
                       today = today,
                       selectedYear = selectedYear,
                       selectedMonth = selectedMonth,
+                      savedDays = reportByDay.keys,
                       onYearSelected = { selectedYear = it },
                       onMonthSelected = { selectedMonth = it },
-                      onDateSelected = { date ->
-                          selectedDate = date
-                          if (!reportsMap.containsKey(date)) {
-                              reportsMap[date] = Pair("", mutableStateListOf(ReportEntry(1, "")))
-                          }
-                      }
-                  )
-              } else {
-                  val current = reportsMap[selectedDate!!] ?: Pair("", mutableStateListOf(ReportEntry(1, "")))
-                  DailyReportEditorScreen(
-                      date = selectedDate!!,
-                      initialTitle = current.first,
-                      initialEntries = current.second,
-                      onBack = { title, entries ->
-                          reportsMap[selectedDate!!] = Pair(title, entries.toMutableList())
-                          selectedDate = null
-                      }
+                      onDateSelected = { openDate(it, forceEdit = false) },
+                      onNewToday = { openDate(today, forceEdit = true) },
+                      onSelectPeriod = { buildPeriodReport(it) }
                   )
               }
           }
@@ -555,29 +815,41 @@ jobs:
               today: LocalDate,
               selectedYear: Int,
               selectedMonth: Int,
+              savedDays: Set<Int>,
               onYearSelected: (Int) -> Unit,
               onMonthSelected: (Int) -> Unit,
-              onDateSelected: (LocalDate) -> Unit
+              onDateSelected: (LocalDate) -> Unit,
+              onNewToday: () -> Unit,
+              onSelectPeriod: (String) -> Unit
           ) {
               val years = listOf(today.year, today.year - 1, today.year - 2)
               val monthNames = (12 downTo 1).map { it to Month.of(it).getDisplayName(TextStyle.SHORT, Locale.getDefault()) }
-              val daysInMonth = remember(selectedYear, selectedMonth) {
-                  LocalDate.of(selectedYear, selectedMonth, 1).lengthOfMonth()
-              }
+
+              val firstOfMonth = LocalDate.of(selectedYear, selectedMonth, 1)
+              val daysInMonth = firstOfMonth.lengthOfMonth()
+              val leadingBlanks = firstOfMonth.dayOfWeek.value - 1 // Mon=0 .. Sun=6
+              val weekHeaders = listOf("M", "T", "W", "T", "F", "S", "S")
+
               var showPeriodMenu by remember { mutableStateOf(false) }
 
               Scaffold(
                   topBar = {
                       CenterAlignedTopAppBar(
                           title = { Text("Km_Mtc_Report", fontWeight = FontWeight.Bold) },
-                          colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                              containerColor = Color(0xFFE3F2FD)
-                          ),
+                          colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color(0xFFE3F2FD)),
                           actions = {
-                              TextButton(onClick = { showPeriodMenu = true }) { Text("Reports ▾") }
-                              DropdownMenu(expanded = showPeriodMenu, onDismissRequest = { showPeriodMenu = false }) {
-                                  listOf("Monthly", "Quarterly", "Half-Yearly", "Annual").forEach { period ->
-                                      DropdownMenuItem(text = { Text("$period Report") }, onClick = { showPeriodMenu = false })
+                              Box {
+                                  TextButton(onClick = { showPeriodMenu = true }) { Text("Reports ▾") }
+                                  DropdownMenu(expanded = showPeriodMenu, onDismissRequest = { showPeriodMenu = false }) {
+                                      listOf("Monthly", "Quarterly", "Half-Yearly", "Annual").forEach { period ->
+                                          DropdownMenuItem(
+                                              text = { Text("$period Report") },
+                                              onClick = {
+                                                  showPeriodMenu = false
+                                                  onSelectPeriod(period)
+                                              }
+                                          )
+                                      }
                                   }
                               }
                           }
@@ -585,20 +857,16 @@ jobs:
                   },
                   floatingActionButton = {
                       ExtendedFloatingActionButton(
-                          onClick = { onDateSelected(today) },
+                          onClick = onNewToday,
                           icon = { Icon(Icons.Default.Add, contentDescription = null) },
                           text = { Text("New Report (${today.dayOfMonth}/${today.monthValue})") }
                       )
                   }
               ) { padding ->
-                  Row(
-                      modifier = Modifier
-                          .fillMaxSize()
-                          .padding(padding)
-                  ) {
+                  Row(modifier = Modifier.fillMaxSize().padding(padding)) {
                       LazyColumn(
                           modifier = Modifier
-                              .width(105.dp)
+                              .width(102.dp)
                               .fillMaxHeight()
                               .background(Color(0xFFF5F5F5))
                               .border(1.dp, Color.LightGray)
@@ -624,7 +892,6 @@ jobs:
                                       fontWeight = FontWeight.Bold
                                   )
                               }
-
                               if (year == selectedYear) {
                                   monthNames.forEach { (mNum, mName) ->
                                       Text(
@@ -642,44 +909,78 @@ jobs:
                           }
                       }
 
-                      Column(
-                          modifier = Modifier
-                              .weight(1f)
-                              .fillMaxHeight()
-                              .padding(12.dp)
-                      ) {
+                      Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(12.dp)) {
                           Text(
                               text = "${Month.of(selectedMonth).getDisplayName(TextStyle.FULL, Locale.getDefault())} $selectedYear",
                               style = MaterialTheme.typography.titleMedium,
                               fontWeight = FontWeight.Bold,
-                              modifier = Modifier.padding(bottom = 12.dp)
+                              modifier = Modifier.padding(bottom = 10.dp)
                           )
 
-                          LazyVerticalGrid(
-                              columns = GridCells.Fixed(6),
-                              horizontalArrangement = Arrangement.spacedBy(8.dp),
-                              verticalArrangement = Arrangement.spacedBy(8.dp)
-                          ) {
-                              items(daysInMonth) { index ->
-                                  val day = index + 1
-                                  val date = LocalDate.of(selectedYear, selectedMonth, day)
-                                  val isToday = date == today
-                                  Box(
-                                      modifier = Modifier
-                                          .aspectRatio(1f)
-                                          .background(
-                                              if (isToday) Color(0xFFBBDEFB) else Color(0xFFFAFAFA),
-                                              RoundedCornerShape(8.dp)
-                                          )
-                                          .border(
-                                              1.dp,
-                                              if (isToday) Color(0xFF1976D2) else Color.LightGray,
-                                              RoundedCornerShape(8.dp)
-                                          )
-                                          .clickable { onDateSelected(date) },
-                                      contentAlignment = Alignment.Center
-                                  ) {
-                                      Text(day.toString(), fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal)
+                          Row(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                              weekHeaders.forEach { h ->
+                                  Text(
+                                      text = h,
+                                      modifier = Modifier.weight(1f),
+                                      textAlign = TextAlign.Center,
+                                      fontWeight = FontWeight.Bold,
+                                      color = Color.Gray
+                                  )
+                              }
+                          }
+
+                          val totalCells = leadingBlanks + daysInMonth
+                          val rows = (totalCells + 6) / 7
+                          for (r in 0 until rows) {
+                              Row(
+                                  modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                  horizontalArrangement = Arrangement.spacedBy(4.dp)
+                              ) {
+                                  for (c in 0 until 7) {
+                                      val cellIndex = r * 7 + c
+                                      val day = cellIndex - leadingBlanks + 1
+                                      if (day < 1 || day > daysInMonth) {
+                                          Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
+                                      } else {
+                                          val date = LocalDate.of(selectedYear, selectedMonth, day)
+                                          val isToday = date == today
+                                          val hasReport = savedDays.contains(day)
+                                          Box(
+                                              modifier = Modifier
+                                                  .weight(1f)
+                                                  .aspectRatio(1f)
+                                                  .background(
+                                                      when {
+                                                          hasReport -> Color(0xFFC8E6C9)
+                                                          isToday -> Color(0xFFBBDEFB)
+                                                          else -> Color(0xFFFAFAFA)
+                                                      },
+                                                      RoundedCornerShape(8.dp)
+                                                  )
+                                                  .border(
+                                                      1.dp,
+                                                      when {
+                                                          hasReport -> Color(0xFF2E7D32)
+                                                          isToday -> Color(0xFF1976D2)
+                                                          else -> Color.LightGray
+                                                      },
+                                                      RoundedCornerShape(8.dp)
+                                                  )
+                                                  .clickable { onDateSelected(date) },
+                                              contentAlignment = Alignment.Center
+                                          ) {
+                                              Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                  Text(day.toString(), fontWeight = FontWeight.Medium)
+                                                  if (hasReport) {
+                                                      Box(
+                                                          modifier = Modifier
+                                                              .size(5.dp)
+                                                              .background(Color(0xFF1B5E20), CircleShape)
+                                                      )
+                                                  }
+                                              }
+                                          }
+                                      }
                                   }
                               }
                           }
@@ -690,30 +991,45 @@ jobs:
 
           @OptIn(ExperimentalMaterial3Api::class)
           @Composable
-          fun DailyReportEditorScreen(
-              date: LocalDate,
-              initialTitle: String,
-              initialEntries: List<ReportEntry>,
-              onBack: (String, List<ReportEntry>) -> Unit
+          fun DailyReportScreen(
+              report: MaintenanceReport,
+              editMode: Boolean,
+              onToggleEdit: () -> Unit,
+              onSave: (MaintenanceReport, Boolean) -> Unit,
+              onBack: (MaintenanceReport) -> Unit,
+              onExport: (String, MaintenanceReport, List<ReportEntry>) -> Unit,
+              onShare: (MaintenanceReport, List<ReportEntry>) -> Unit
           ) {
-              val context = LocalContext.current
-              var title by remember { mutableStateOf(initialTitle) }
-              val entries = remember { mutableStateListOf<ReportEntry>().apply { addAll(initialEntries) } }
-              var isTabular by remember { mutableStateOf(false) }
+              var title by remember(report.dateString) { mutableStateOf(report.title) }
+              var isTabular by remember(report.dateString) { mutableStateOf(report.isTabular) }
+              val entries = remember(report.dateString) {
+                  mutableStateListOf<ReportEntry>().apply {
+                      val loaded = EntryCodec.decode(report.entriesJson)
+                      if (loaded.isEmpty()) add(ReportEntry(1, "")) else addAll(loaded)
+                  }
+              }
 
-              val monthName = date.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
-              val fileName = "Km_Mtc_${date}"
+              fun currentReport(): MaintenanceReport = report.copy(
+                  title = title,
+                  isTabular = isTabular,
+                  entriesJson = EntryCodec.encode(entries)
+              )
 
               Scaffold(
                   topBar = {
                       CenterAlignedTopAppBar(
                           title = { Text("Km_Mtc_Report", fontWeight = FontWeight.Bold) },
                           navigationIcon = {
-                              IconButton(onClick = { onBack(title, entries) }) {
-                                  Icon(Icons.Default.ArrowBack, contentDescription = "Save & Back")
+                              IconButton(onClick = { onBack(currentReport()) }) {
+                                  Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                               }
                           },
                           actions = {
+                              if (!editMode) {
+                                  IconButton(onClick = onToggleEdit) {
+                                      Icon(Icons.Default.Edit, contentDescription = "Edit")
+                                  }
+                              }
                               TextButton(onClick = { isTabular = !isTabular }) {
                                   Text(if (isTabular) "Statement" else "Table View")
                               }
@@ -729,25 +1045,10 @@ jobs:
                               .padding(8.dp),
                           horizontalArrangement = Arrangement.SpaceEvenly
                       ) {
-                          OutlinedButton(onClick = {
-                              val f = ReportExporter.exportWord(context, title, "Date: $date", entries, isTabular, date.year, monthName, fileName)
-                              Toast.makeText(context, "Saved: ${f.name}", Toast.LENGTH_SHORT).show()
-                          }) { Text("doc") }
-
-                          OutlinedButton(onClick = {
-                              val f = ReportExporter.exportPdf(context, title, "Date: $date", entries, isTabular, date.year, monthName, fileName)
-                              Toast.makeText(context, "Saved: ${f.name}", Toast.LENGTH_SHORT).show()
-                          }) { Text("pdf") }
-
-                          OutlinedButton(onClick = {
-                              val f = ReportExporter.exportExcel(context, title, entries, date.year, monthName, fileName)
-                              Toast.makeText(context, "Saved: ${f.name}", Toast.LENGTH_SHORT).show()
-                          }) { Text("xls") }
-
-                          Button(onClick = {
-                              val f = ReportExporter.exportPdf(context, title, "Date: $date", entries, isTabular, date.year, monthName, fileName)
-                              ReportExporter.shareFile(context, f, "application/pdf")
-                          }) {
+                          OutlinedButton(onClick = { onExport("doc", currentReport(), entries) }) { Text("doc") }
+                          OutlinedButton(onClick = { onExport("pdf", currentReport(), entries) }) { Text("pdf") }
+                          OutlinedButton(onClick = { onExport("xls", currentReport(), entries) }) { Text("xls") }
+                          Button(onClick = { onShare(currentReport(), entries) }) {
                               Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                               Spacer(Modifier.width(4.dp))
                               Text("Share")
@@ -755,81 +1056,151 @@ jobs:
                       }
                   }
               ) { padding ->
-                  Column(
-                      modifier = Modifier
-                          .fillMaxSize()
-                          .padding(padding)
-                          .padding(16.dp)
-                  ) {
+                  Column(modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                       Text(
-                          text = "Date: $date",
+                          text = "Date: ${report.dateString}",
                           style = MaterialTheme.typography.bodySmall,
                           color = Color.Gray,
                           modifier = Modifier.align(Alignment.CenterHorizontally)
                       )
-
                       Spacer(Modifier.height(8.dp))
 
-                      OutlinedTextField(
-                          value = title,
-                          onValueChange = { title = it },
-                          placeholder = { Text("(Title)", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
-                          textStyle = LocalTextStyle.current.copy(textAlign = TextAlign.Center, fontWeight = FontWeight.Bold, fontSize = 18.sp),
-                          modifier = Modifier.fillMaxWidth(),
-                          singleLine = true
-                      )
+                      if (editMode) {
+                          OutlinedTextField(
+                              value = title,
+                              onValueChange = { title = it },
+                              placeholder = { Text("(Title)", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
+                              textStyle = LocalTextStyle.current.copy(textAlign = TextAlign.Center, fontWeight = FontWeight.Bold, fontSize = 18.sp),
+                              modifier = Modifier.fillMaxWidth(),
+                              singleLine = true
+                          )
+                          Spacer(Modifier.height(12.dp))
 
-                      Spacer(Modifier.height(16.dp))
-
-                      LazyColumn(modifier = Modifier.weight(1f)) {
-                          items(entries.indices.toList()) { index ->
-                              val entry = entries[index]
-                              Row(
-                                  modifier = Modifier
-                                      .fillMaxWidth()
-                                      .padding(vertical = 4.dp),
-                                  verticalAlignment = Alignment.CenterVertically
-                              ) {
-                                  Text("${index + 1}.", fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
-                                  OutlinedTextField(
-                                      value = entry.description,
-                                      onValueChange = { newText ->
-                                          entries[index] = entry.copy(description = newText)
-                                      },
-                                      placeholder = { Text("Enter maintenance work...") },
-                                      modifier = Modifier.weight(1f)
-                                  )
-                                  if (isTabular) {
-                                      Spacer(Modifier.width(6.dp))
+                          LazyColumn(modifier = Modifier.weight(1f)) {
+                              items(entries.indices.toList()) { idx ->
+                                  val e = entries[idx]
+                                  Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                      Text("${idx + 1}.", fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
                                       OutlinedTextField(
-                                          value = entry.remarks,
-                                          onValueChange = { newRem ->
-                                              entries[index] = entry.copy(remarks = newRem)
-                                          },
-                                          placeholder = { Text("Remarks") },
-                                          modifier = Modifier.width(100.dp)
+                                          value = e.description,
+                                          onValueChange = { entries[idx] = e.copy(description = it) },
+                                          placeholder = { Text("Enter maintenance work...") },
+                                          modifier = Modifier.weight(1f)
                                       )
+                                      if (isTabular) {
+                                          Spacer(Modifier.width(6.dp))
+                                          OutlinedTextField(
+                                              value = e.remarks,
+                                              onValueChange = { entries[idx] = e.copy(remarks = it) },
+                                              placeholder = { Text("Remarks") },
+                                              modifier = Modifier.width(96.dp)
+                                          )
+                                      }
                                   }
                               }
                           }
-                      }
 
-                      Row(
-                          modifier = Modifier.fillMaxWidth(),
-                          horizontalArrangement = Arrangement.SpaceBetween
-                      ) {
-                          TextButton(onClick = {
-                              entries.add(ReportEntry(entries.size + 1, ""))
-                          }) {
-                              Icon(Icons.Default.Add, contentDescription = null)
-                              Text("Add Line")
+                          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                              TextButton(onClick = { entries.add(ReportEntry(entries.size + 1, "")) }) {
+                                  Icon(Icons.Default.Add, contentDescription = null)
+                                  Text("Add Line")
+                              }
+                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  OutlinedButton(onClick = { onSave(currentReport(), false) }) { Text("Save Draft") }
+                                  Button(onClick = { onSave(currentReport(), true) }) { Text("Create Report") }
+                              }
                           }
+                      } else {
+                          Text(
+                              text = title.ifBlank { "Maintenance Report" },
+                              fontWeight = FontWeight.Bold,
+                              fontSize = 20.sp,
+                              textAlign = TextAlign.Center,
+                              modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                          )
+                          Divider()
+                          Spacer(Modifier.height(8.dp))
+                          LazyColumn(modifier = Modifier.weight(1f)) {
+                              items(entries.indices.toList()) { idx ->
+                                  val e = entries[idx]
+                                  if (e.description.isNotBlank() || e.remarks.isNotBlank()) {
+                                      Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                          Text("${idx + 1}.", fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+                                          Column(modifier = Modifier.weight(1f)) {
+                                              Text(e.description)
+                                              if (e.remarks.isNotBlank()) {
+                                                  Text("Remarks: ${e.remarks}", color = Color.Gray, fontSize = 12.sp)
+                                              }
+                                          }
+                                      }
+                                  }
+                              }
+                          }
+                          Button(
+                              onClick = onToggleEdit,
+                              modifier = Modifier.align(Alignment.End)
+                          ) {
+                              Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                              Spacer(Modifier.width(6.dp))
+                              Text("Edit Report")
+                          }
+                      }
+                  }
+              }
+          }
 
-                          Button(onClick = {
-                              Toast.makeText(context, "Daily Report Created & Saved!", Toast.LENGTH_SHORT).show()
-                              onBack(title, entries)
-                          }) {
-                              Text("Create Report")
+          @OptIn(ExperimentalMaterial3Api::class)
+          @Composable
+          fun PeriodReportScreen(
+              summary: PeriodSummary,
+              onBack: () -> Unit,
+              onExport: (String, Boolean) -> Unit,
+              onShare: (Boolean) -> Unit
+          ) {
+              var isTabular by remember { mutableStateOf(false) }
+              Scaffold(
+                  topBar = {
+                      CenterAlignedTopAppBar(
+                          title = { Text("${summary.periodName} Report", fontWeight = FontWeight.Bold) },
+                          navigationIcon = {
+                              IconButton(onClick = onBack) {
+                                  Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                              }
+                          },
+                          actions = {
+                              TextButton(onClick = { isTabular = !isTabular }) {
+                                  Text(if (isTabular) "Statement" else "Table View")
+                              }
+                          }
+                      )
+                  },
+                  bottomBar = {
+                      Row(
+                          modifier = Modifier.fillMaxWidth().background(Color(0xFFF5F5F5)).padding(8.dp),
+                          horizontalArrangement = Arrangement.SpaceEvenly
+                      ) {
+                          OutlinedButton(onClick = { onExport("doc", isTabular) }) { Text("doc") }
+                          OutlinedButton(onClick = { onExport("pdf", isTabular) }) { Text("pdf") }
+                          OutlinedButton(onClick = { onExport("xls", isTabular) }) { Text("xls") }
+                          Button(onClick = { onShare(isTabular) }) { Text("Share") }
+                      }
+                  }
+              ) { padding ->
+                  Column(modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                      Text(summary.title, fontWeight = FontWeight.Bold, fontSize = 18.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                      Text(summary.subtitle, color = Color.Gray, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                      Spacer(Modifier.height(12.dp))
+                      LazyColumn(modifier = Modifier.weight(1f)) {
+                          items(summary.entries) { e ->
+                              Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                  Text("${e.slNo}.", fontWeight = FontWeight.Bold, modifier = Modifier.width(32.dp))
+                                  Column(modifier = Modifier.weight(1f)) {
+                                      Text(e.description)
+                                      if (isTabular && e.remarks.isNotBlank()) {
+                                          Text("Remarks: ${e.remarks}", color = Color.Gray, fontSize = 12.sp)
+                                      }
+                                  }
+                              }
                           }
                       }
                   }
