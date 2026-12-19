@@ -9,6 +9,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -19,8 +23,15 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK (avoid setup-android sdkmanager exit 1)
+        run: |
+          set -e
+          mkdir -p "$ANDROID_HOME/licenses"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
+            sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          fi
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -525,7 +536,7 @@ jobs:
                       }
                   )
               } else {
-                  val current = reportsMap[selectedDate!!] ?: Pair("", mutableListOf(ReportEntry(1, "")))
+                  val current = reportsMap[selectedDate!!] ?: Pair("", mutableStateListOf(ReportEntry(1, "")))
                   DailyReportEditorScreen(
                       date = selectedDate!!,
                       initialTitle = current.first,
@@ -827,7 +838,7 @@ jobs:
           EOF
 
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        run: gradle --no-daemon assembleDebug --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
