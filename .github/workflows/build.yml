@@ -94,8 +94,8 @@ jobs:
                   applicationId = "com.example.km_maintenance"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 5
-                  versionName = "1.4"
+                  versionCode = 6
+                  versionName = "1.5"
               }
 
               buildTypes {
@@ -226,7 +226,8 @@ jobs:
 
           data class CustomTableData(
               val headers: List<String> = listOf("Parameter", "Value", "Remarks"),
-              val rows: List<List<String>> = listOf(listOf("", "", ""))
+              val rows: List<List<String>> = listOf(listOf("", "", "")),
+              val alignment: String = "LEFT" // LEFT, CENTER, RIGHT
           )
 
           data class ReportEntry(
@@ -237,11 +238,19 @@ jobs:
               val customTable: CustomTableData? = null
           )
 
+          data class DayReportBlock(
+              val dateString: String,
+              val title: String,
+              val engineerName: String,
+              val location: String,
+              val entries: List<ReportEntry> // Sl. No 1..N within this day
+          )
+
           data class GroupedMonthSection(
               val year: Int,
               val month: Int,
               val monthLabel: String, // e.g., "December 2026"
-              val entries: List<ReportEntry> // Sl. No 1..N within this month
+              val days: List<DayReportBlock>
           )
 
           object EntryCodec {
@@ -259,6 +268,7 @@ jobs:
                           val rArr = JSONArray()
                           tbl.rows.forEach { r -> rArr.put(JSONArray(r)) }
                           tObj.put("rows", rArr)
+                          tObj.put("alignment", tbl.alignment)
                           obj.put("customTable", tObj)
                       }
                       arr.put(obj)
@@ -280,7 +290,8 @@ jobs:
                                   val rowArr = rArr.optJSONArray(ri) ?: JSONArray()
                                   (0 until headers.size).map { ci -> rowArr.optString(ci, "") }
                               }
-                              CustomTableData(headers, rows)
+                              val align = t.optString("alignment", "LEFT")
+                              CustomTableData(headers, rows, align)
                           }
                           ReportEntry(
                               slNo = obj.optInt("slNo", i + 1),
@@ -575,15 +586,20 @@ jobs:
 
               private val navyColor = Color.rgb(18, 52, 86)
               private val lightBlueBg = Color.rgb(232, 240, 248)
+              private val dayHeaderBg = Color.rgb(243, 246, 250)
               private val borderGray = Color.rgb(180, 190, 200)
+
+              private fun paintAlignFor(alignment: String): Paint.Align = when (alignment.uppercase()) {
+                  "CENTER" -> Paint.Align.CENTER
+                  "RIGHT" -> Paint.Align.RIGHT
+                  else -> Paint.Align.LEFT
+              }
 
               fun writeGroupedPdfToStream(
                   out: OutputStream,
                   facilityTitle: String,
                   reportLabel: String,
                   subjectText: String,
-                  engineerName: String,
-                  locationText: String,
                   sections: List<GroupedMonthSection>,
                   asTable: Boolean
               ) {
@@ -595,7 +611,6 @@ jobs:
                       val page = pdfDocument.startPage(info)
                       val canvas = page.canvas
 
-                      // Header Banner
                       val bannerPaint = Paint().apply { color = navyColor; style = Paint.Style.FILL }
                       canvas.drawRect(0f, 0f, 595f, 76f, bannerPaint)
 
@@ -613,7 +628,6 @@ jobs:
                       canvas.drawText(facilityTitle.ifBlank { "Kundah Power House 2" }, 297.5f, 34f, hPaint)
                       canvas.drawText(reportLabel, 297.5f, 56f, sPaint)
 
-                      // Footer
                       val fPaint = Paint().apply { color = Color.DKGRAY; textSize = 9f }
                       canvas.drawText("$facilityTitle — $reportLabel", 36f, 822f, fPaint)
                       fPaint.textAlign = Paint.Align.RIGHT
@@ -625,19 +639,6 @@ jobs:
                   var (page, canvas) = newPage()
                   var y = 98f
 
-                  // Optional Engineer / Location strip
-                  val metaParts = mutableListOf<String>()
-                  if (engineerName.isNotBlank()) metaParts.add("Engineer: $engineerName")
-                  if (locationText.isNotBlank()) metaParts.add("Location: $locationText")
-                  if (metaParts.isNotEmpty()) {
-                      val metaBg = Paint().apply { color = lightBlueBg; style = Paint.Style.FILL }
-                      canvas.drawRect(36f, y - 14f, 559f, y + 10f, metaBg)
-                      val mPaint = Paint().apply { color = navyColor; textSize = 10f; isFakeBoldText = true }
-                      canvas.drawText(metaParts.joinToString("    |    "), 44f, y + 2f, mPaint)
-                      y += 28f
-                  }
-
-                  // Highlighted Subject Box
                   if (subjectText.isNotBlank()) {
                       val subjBg = Paint().apply { color = Color.rgb(245, 248, 252); style = Paint.Style.FILL }
                       val subjBorder = Paint().apply { color = navyColor; strokeWidth = 2f; style = Paint.Style.STROKE }
@@ -655,6 +656,8 @@ jobs:
                       isFakeBoldText = true
                       textAlign = Paint.Align.CENTER
                   }
+                  val dayPaint = Paint().apply { color = navyColor; textSize = 11.5f; isFakeBoldText = true }
+                  val metaPaint = Paint().apply { color = Color.DKGRAY; textSize = 9.5f }
                   val bodyPaint = Paint().apply { color = Color.BLACK; textSize = 10.5f }
                   val boldPaint = Paint(bodyPaint).apply { isFakeBoldText = true }
                   val gridPaint = Paint().apply { color = borderGray; strokeWidth = 0.8f; style = Paint.Style.STROKE }
@@ -671,82 +674,109 @@ jobs:
 
                   sections.forEach { sec ->
                       ensureSpace(44f)
-                      val secBg = Paint().apply { color = lightBlueBg; style = Paint.Style.FILL }
-                      canvas.drawRect(36f, y - 14f, 559f, y + 10f, secBg)
+                      canvas.drawRect(36f, y - 14f, 559f, y + 10f, Paint().apply { color = lightBlueBg; style = Paint.Style.FILL })
                       canvas.drawText(sec.monthLabel, 297.5f, y + 3f, monthPaint)
-                      y += 24f
+                      y += 26f
 
-                      if (asTable) {
-                          ensureSpace(24f)
-                          canvas.drawRect(36f, y - 14f, 559f, y + 8f, Paint().apply { color = navyColor; style = Paint.Style.FILL })
-                          val thPaint = Paint().apply { color = Color.WHITE; textSize = 10f; isFakeBoldText = true }
-                          canvas.drawText("Sl.No", 44f, y + 1f, thPaint)
-                          canvas.drawText("Work Description", 92f, y + 1f, thPaint)
-                          canvas.drawText("Remarks", 455f, y + 1f, thPaint)
-                          y += 22f
-                      }
+                      sec.days.forEach { dayBlock ->
+                          ensureSpace(42f)
+                          val hasMeta = dayBlock.engineerName.isNotBlank() || dayBlock.location.isNotBlank()
+                          val boxH = if (hasMeta) 34f else 22f
+                          canvas.drawRect(36f, y - 13f, 559f, y + boxH - 13f, Paint().apply { color = dayHeaderBg; style = Paint.Style.FILL })
+                          canvas.drawRect(36f, y - 13f, 39f, y + boxH - 13f, Paint().apply { color = navyColor; style = Paint.Style.FILL })
 
-                      sec.entries.forEach { e ->
-                          val cleanDesc = RichTextHelper.stripBoldMarkers(e.description)
-                          val lines = cleanDesc.chunked(56).ifEmpty { listOf("") }
-                          val rowHeight = (lines.size * 15f + 10f).coerceAtLeast(24f)
-                          ensureSpace(rowHeight + 6f)
+                          val dayLabel = if (dayBlock.title.isNotBlank()) "${dayBlock.dateString} — ${dayBlock.title}" else dayBlock.dateString
+                          canvas.drawText(dayLabel, 46f, y + 2f, dayPaint)
+                          if (hasMeta) {
+                              val meta = listOfNotNull(
+                                  dayBlock.engineerName.takeIf { it.isNotBlank() }?.let { "Engineer: $it" },
+                                  dayBlock.location.takeIf { it.isNotBlank() }?.let { "Location: $it" }
+                              ).joinToString("   |   ")
+                              canvas.drawText(meta, 46f, y + 16f, metaPaint)
+                          }
+                          y += boxH + 4f
 
                           if (asTable) {
-                              canvas.drawRect(36f, y - 12f, 559f, y + rowHeight - 10f, gridPaint)
-                              canvas.drawText(e.slNo.toString(), 48f, y + 2f, boldPaint)
-                              lines.forEachIndexed { li, l ->
-                                  canvas.drawText(l, 92f, y + 2f + li * 15f, bodyPaint)
-                              }
-                              canvas.drawText(e.remarks.take(18), 455f, y + 2f, bodyPaint)
-                              y += rowHeight
-                          } else {
-                              canvas.drawText("${e.slNo}.", 42f, y + 2f, boldPaint)
-                              var x = 70f
-                              RichTextHelper.parseSegments(e.description).forEach { seg ->
-                                  val p = if (seg.isBold) boldPaint else bodyPaint
-                                  val chunks = seg.text.chunked(58)
-                                  chunks.forEachIndexed { ci, ch ->
-                                      if (ci > 0) {
-                                          y += 15f
-                                          x = 70f
-                                          ensureSpace(20f)
-                                      }
-                                      canvas.drawText(ch, x, y + 2f, p)
-                                      x += p.measureText(ch)
-                                  }
-                              }
-                              y += 18f
-                              if (e.remarks.isNotBlank()) {
-                                  canvas.drawText("Remarks: ${e.remarks}", 70f, y, Paint().apply { color = Color.DKGRAY; textSize = 9.5f })
-                                  y += 15f
-                              }
+                              ensureSpace(22f)
+                              canvas.drawRect(36f, y - 13f, 559f, y + 7f, Paint().apply { color = navyColor; style = Paint.Style.FILL })
+                              val thPaint = Paint().apply { color = Color.WHITE; textSize = 9.5f; isFakeBoldText = true }
+                              canvas.drawText("Sl.No", 44f, y + 1f, thPaint)
+                              canvas.drawText("Work Description", 92f, y + 1f, thPaint)
+                              canvas.drawText("Remarks", 460f, y + 1f, thPaint)
+                              y += 20f
                           }
 
-                          e.customTable?.let { tbl ->
-                              val cols = tbl.headers.size.coerceAtLeast(1)
-                              val colW = 485f / cols
-                              ensureSpace(24f)
-                              tbl.headers.forEachIndexed { ci, h ->
-                                  val left = 70f + ci * colW
-                                  canvas.drawRect(left, y - 12f, left + colW, y + 8f, Paint().apply { color = lightBlueBg; style = Paint.Style.FILL })
-                                  canvas.drawRect(left, y - 12f, left + colW, y + 8f, gridPaint)
-                                  canvas.drawText(h.take(18), left + 4f, y + 1f, boldPaint)
+                          dayBlock.entries.forEach { e ->
+                              val cleanDesc = RichTextHelper.stripBoldMarkers(e.description)
+                              val lines = cleanDesc.chunked(56).ifEmpty { listOf("") }
+                              val rowHeight = (lines.size * 15f + 8f).coerceAtLeast(22f)
+                              ensureSpace(rowHeight + 6f)
+
+                              if (asTable) {
+                                  canvas.drawRect(36f, y - 12f, 559f, y + rowHeight - 10f, gridPaint)
+                                  canvas.drawText(e.slNo.toString(), 48f, y + 2f, boldPaint)
+                                  lines.forEachIndexed { li, l ->
+                                      canvas.drawText(l, 92f, y + 2f + li * 15f, bodyPaint)
+                                  }
+                                  canvas.drawText(e.remarks.take(16), 460f, y + 2f, bodyPaint)
+                                  y += rowHeight
+                              } else {
+                                  canvas.drawText("${e.slNo}.", 46f, y + 2f, boldPaint)
+                                  var x = 74f
+                                  RichTextHelper.parseSegments(e.description).forEach { seg ->
+                                      val p = if (seg.isBold) boldPaint else bodyPaint
+                                      seg.text.chunked(58).forEachIndexed { ci, ch ->
+                                          if (ci > 0) {
+                                              y += 15f
+                                              x = 74f
+                                              ensureSpace(20f)
+                                          }
+                                          canvas.drawText(ch, x, y + 2f, p)
+                                          x += p.measureText(ch)
+                                      }
+                                  }
+                                  y += 18f
                               }
-                              y += 20f
-                              tbl.rows.forEach { r ->
-                                  ensureSpace(20f)
-                                  for (ci in 0 until cols) {
-                                      val left = 70f + ci * colW
+
+                              e.customTable?.let { tbl ->
+                                  val cols = tbl.headers.size.coerceAtLeast(1)
+                                  val colW = 485f / cols
+                                  val align = paintAlignFor(tbl.alignment)
+                                  ensureSpace(22f)
+                                  tbl.headers.forEachIndexed { ci, h ->
+                                      val left = 74f + ci * colW
+                                      canvas.drawRect(left, y - 12f, left + colW, y + 8f, Paint().apply { color = lightBlueBg; style = Paint.Style.FILL })
                                       canvas.drawRect(left, y - 12f, left + colW, y + 8f, gridPaint)
-                                      canvas.drawText(r.getOrElse(ci) { "" }.take(18), left + 4f, y + 1f, bodyPaint)
+                                      val hp = Paint(boldPaint).apply { textAlign = align }
+                                      val tx = when (align) {
+                                          Paint.Align.CENTER -> left + colW / 2f
+                                          Paint.Align.RIGHT -> left + colW - 6f
+                                          else -> left + 6f
+                                      }
+                                      canvas.drawText(h.take(18), tx, y + 1f, hp)
                                   }
                                   y += 20f
+                                  tbl.rows.forEach { r ->
+                                      ensureSpace(20f)
+                                      for (ci in 0 until cols) {
+                                          val left = 74f + ci * colW
+                                          canvas.drawRect(left, y - 12f, left + colW, y + 8f, gridPaint)
+                                          val cp = Paint(bodyPaint).apply { textAlign = align }
+                                          val tx = when (align) {
+                                              Paint.Align.CENTER -> left + colW / 2f
+                                              Paint.Align.RIGHT -> left + colW - 6f
+                                              else -> left + 6f
+                                          }
+                                          canvas.drawText(r.getOrElse(ci) { "" }.take(18), tx, y + 1f, cp)
+                                      }
+                                      y += 20f
+                                  }
+                                  y += 8f
                               }
-                              y += 8f
                           }
+                          y += 8f
                       }
-                      y += 10f
+                      y += 8f
                   }
 
                   pdfDocument.finishPage(page)
@@ -759,8 +789,6 @@ jobs:
                   facilityTitle: String,
                   reportLabel: String,
                   subjectText: String,
-                  engineerName: String,
-                  locationText: String,
                   sections: List<GroupedMonthSection>,
                   asTable: Boolean
               ) {
@@ -775,21 +803,7 @@ jobs:
                   }
                   doc.createParagraph().apply {
                       alignment = ParagraphAlignment.CENTER
-                      createRun().apply {
-                          setText(reportLabel)
-                          isBold = true
-                          fontSize = 13
-                      }
-                  }
-                  val meta = listOfNotNull(
-                      engineerName.takeIf { it.isNotBlank() }?.let { "Engineer: $it" },
-                      locationText.takeIf { it.isNotBlank() }?.let { "Location: $it" }
-                  ).joinToString(" | ")
-                  if (meta.isNotBlank()) {
-                      doc.createParagraph().apply {
-                          alignment = ParagraphAlignment.CENTER
-                          createRun().apply { setText(meta); fontSize = 10 }
-                      }
+                      createRun().apply { setText(reportLabel); isBold = true; fontSize = 13 }
                   }
                   if (subjectText.isNotBlank()) {
                       doc.createParagraph().createRun().apply {
@@ -804,23 +818,34 @@ jobs:
                           alignment = ParagraphAlignment.CENTER
                           createRun().apply { setText(sec.monthLabel); isBold = true; fontSize = 14 }
                       }
-                      if (asTable) {
-                          val table = doc.createTable(sec.entries.size + 1, 3)
-                          listOf("Sl.No", "Work Description", "Remarks").forEachIndexed { idx, h ->
-                              table.getRow(0).getCell(idx).text = h
+                      sec.days.forEach { dayBlock ->
+                          val hdr = if (dayBlock.title.isNotBlank()) "${dayBlock.dateString} — ${dayBlock.title}" else dayBlock.dateString
+                          doc.createParagraph().createRun().apply { setText(hdr); isBold = true; fontSize = 11 }
+                          val meta = listOfNotNull(
+                              dayBlock.engineerName.takeIf { it.isNotBlank() }?.let { "Engineer: $it" },
+                              dayBlock.location.takeIf { it.isNotBlank() }?.let { "Location: $it" }
+                          ).joinToString(" | ")
+                          if (meta.isNotBlank()) {
+                              doc.createParagraph().createRun().apply { setText(meta); fontSize = 9.5 }
                           }
-                          sec.entries.forEachIndexed { idx, e ->
-                              val row = table.getRow(idx + 1)
-                              row.getCell(0).text = e.slNo.toString()
-                              row.getCell(1).text = RichTextHelper.stripBoldMarkers(e.description)
-                              row.getCell(2).text = e.remarks
-                          }
-                      } else {
-                          sec.entries.forEach { e ->
-                              val p = doc.createParagraph()
-                              p.createRun().apply { setText("${e.slNo}. "); isBold = true }
-                              RichTextHelper.parseSegments(e.description).forEach { seg ->
-                                  p.createRun().apply { setText(seg.text); isBold = seg.isBold }
+                          if (asTable) {
+                              val table = doc.createTable(dayBlock.entries.size + 1, 3)
+                              listOf("Sl.No", "Work Description", "Remarks").forEachIndexed { idx, h ->
+                                  table.getRow(0).getCell(idx).text = h
+                              }
+                              dayBlock.entries.forEachIndexed { idx, e ->
+                                  val row = table.getRow(idx + 1)
+                                  row.getCell(0).text = e.slNo.toString()
+                                  row.getCell(1).text = RichTextHelper.stripBoldMarkers(e.description)
+                                  row.getCell(2).text = e.remarks
+                              }
+                          } else {
+                              dayBlock.entries.forEach { e ->
+                                  val p = doc.createParagraph()
+                                  p.createRun().apply { setText("${e.slNo}. "); isBold = true }
+                                  RichTextHelper.parseSegments(e.description).forEach { seg ->
+                                      p.createRun().apply { setText(seg.text); isBold = seg.isBold }
+                                  }
                               }
                           }
                       }
@@ -843,15 +868,16 @@ jobs:
                   var rowIdx = 3
                   sections.forEach { sec ->
                       sheet.createRow(rowIdx++).createCell(0).setCellValue(sec.monthLabel)
-                      val hdr = sheet.createRow(rowIdx++)
-                      listOf("Sl.No", "Work Description", "Remarks").forEachIndexed { i, h ->
-                          hdr.createCell(i).setCellValue(h)
-                      }
-                      sec.entries.forEach { e ->
-                          val r = sheet.createRow(rowIdx++)
-                          r.createCell(0).setCellValue(e.slNo.toDouble())
-                          r.createCell(1).setCellValue(RichTextHelper.stripBoldMarkers(e.description))
-                          r.createCell(2).setCellValue(e.remarks)
+                      sec.days.forEach { dayBlock ->
+                          sheet.createRow(rowIdx++).createCell(0).setCellValue("${dayBlock.dateString} | Eng: ${dayBlock.engineerName} | Loc: ${dayBlock.location}")
+                          val hdr = sheet.createRow(rowIdx++)
+                          listOf("Sl.No", "Work Description", "Remarks").forEachIndexed { i, h -> hdr.createCell(i).setCellValue(h) }
+                          dayBlock.entries.forEach { e ->
+                              val r = sheet.createRow(rowIdx++)
+                              r.createCell(0).setCellValue(e.slNo.toDouble())
+                              r.createCell(1).setCellValue(RichTextHelper.stripBoldMarkers(e.description))
+                              r.createCell(2).setCellValue(e.remarks)
+                          }
                       }
                       rowIdx++
                   }
@@ -866,16 +892,14 @@ jobs:
                   facilityTitle: String,
                   reportLabel: String,
                   subjectText: String,
-                  engineerName: String,
-                  locationText: String,
                   sections: List<GroupedMonthSection>,
                   asTable: Boolean
               ): Boolean {
                   return try {
                       context.contentResolver.openOutputStream(uri)?.use { out ->
                           when (format) {
-                              "pdf" -> writeGroupedPdfToStream(out, facilityTitle, reportLabel, subjectText, engineerName, locationText, sections, asTable)
-                              "doc" -> writeGroupedWordToStream(out, facilityTitle, reportLabel, subjectText, engineerName, locationText, sections, asTable)
+                              "pdf" -> writeGroupedPdfToStream(out, facilityTitle, reportLabel, subjectText, sections, asTable)
+                              "doc" -> writeGroupedWordToStream(out, facilityTitle, reportLabel, subjectText, sections, asTable)
                               "xls" -> writeGroupedExcelToStream(out, facilityTitle, reportLabel, sections)
                           }
                       }
@@ -890,15 +914,13 @@ jobs:
                   facilityTitle: String,
                   reportLabel: String,
                   subjectText: String,
-                  engineerName: String,
-                  locationText: String,
                   sections: List<GroupedMonthSection>,
                   asTable: Boolean
               ) {
                   val dir = File(context.cacheDir, "reports").apply { mkdirs() }
                   val file = File(dir, "KPH2_${reportLabel.replace(" ", "_")}.pdf")
                   FileOutputStream(file).use { out ->
-                      writeGroupedPdfToStream(out, facilityTitle, reportLabel, subjectText, engineerName, locationText, sections, asTable)
+                      writeGroupedPdfToStream(out, facilityTitle, reportLabel, subjectText, sections, asTable)
                   }
                   val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                   val intent = Intent(Intent.ACTION_SEND).apply {
@@ -953,8 +975,6 @@ jobs:
               val format: String,
               val reportLabel: String,
               val subjectText: String,
-              val engineerName: String,
-              val locationText: String,
               val sections: List<GroupedMonthSection>,
               val asTable: Boolean
           )
@@ -996,13 +1016,6 @@ jobs:
               var periodSummary by remember { mutableStateOf<PeriodSummary?>(null) }
               var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
 
-              // Optional official metadata toggles
-              var includeEngineer by remember { mutableStateOf(false) }
-              var engineerName by remember { mutableStateOf("J.A.Kaleemullah, A.E/EM-2/PH-2") }
-              var includeLocation by remember { mutableStateOf(false) }
-              var locationText by remember { mutableStateOf("Kundah Power House 2") }
-              var showMetaDialog by remember { mutableStateOf(false) }
-
               val createDocLauncher = rememberLauncherForActivityResult(
                   ActivityResultContracts.CreateDocument("*/*")
               ) { uri ->
@@ -1016,8 +1029,6 @@ jobs:
                           facilityTitle = "Kundah Power House 2",
                           reportLabel = exp.reportLabel,
                           subjectText = exp.subjectText,
-                          engineerName = exp.engineerName,
-                          locationText = exp.locationText,
                           sections = exp.sections,
                           asTable = exp.asTable
                       )
@@ -1069,15 +1080,7 @@ jobs:
                   sections: List<GroupedMonthSection>,
                   asTable: Boolean
               ) {
-                  pendingExport = PendingExport(
-                      format = format,
-                      reportLabel = reportLabel,
-                      subjectText = subjectText,
-                      engineerName = if (includeEngineer) engineerName else "",
-                      locationText = if (includeLocation) locationText else "",
-                      sections = sections,
-                      asTable = asTable
-                  )
+                  pendingExport = PendingExport(format, reportLabel, subjectText, sections, asTable)
                   createDocLauncher.launch(
                       when (format) {
                           "doc" -> "${defaultName}.docx"
@@ -1102,7 +1105,9 @@ jobs:
                               title = "",
                               entriesJson = EntryCodec.encode(listOf(ReportEntry(1, ""))),
                               isTabular = false,
-                              isFinalized = false
+                              isFinalized = false,
+                              engineerName = "",
+                              location = ""
                           )
                           isEditMode = true
                       }
@@ -1129,25 +1134,28 @@ jobs:
                       val byMonth = rows.groupBy { it.month }.toSortedMap()
                       val sections = byMonth.map { (mNum, mReports) ->
                           val mName = Month.of(mNum).getDisplayName(TextStyle.FULL, Locale.getDefault())
-                          val list = mutableListOf<ReportEntry>()
-                          var sl = 1
-                          mReports.forEach { rep ->
+                          val dayBlocks = mReports.map { rep ->
                               val decoded = EntryCodec.decode(rep.entriesJson)
-                              if (decoded.isEmpty() && rep.title.isNotBlank()) {
-                                  list.add(ReportEntry(sl++, rep.title))
+                                  .filter { it.description.isNotBlank() || it.remarks.isNotBlank() || it.customTable != null }
+                                  .mapIndexed { i, e -> e.copy(slNo = i + 1) }
+                              val finalEntries = if (decoded.isEmpty() && rep.title.isNotBlank()) {
+                                  listOf(ReportEntry(1, rep.title))
                               } else {
-                                  decoded.forEach { e ->
-                                      if (e.description.isNotBlank() || e.remarks.isNotBlank() || e.customTable != null) {
-                                          list.add(e.copy(slNo = sl++))
-                                      }
-                                  }
+                                  decoded
                               }
+                              DayReportBlock(
+                                  dateString = rep.dateString,
+                                  title = rep.title,
+                                  engineerName = rep.engineerName,
+                                  location = rep.location,
+                                  entries = finalEntries
+                              )
                           }
                           GroupedMonthSection(
                               year = selectedYear,
                               month = mNum,
                               monthLabel = "$mName $selectedYear",
-                              entries = list
+                              days = dayBlocks
                           )
                       }
 
@@ -1168,52 +1176,9 @@ jobs:
                   }
               }
 
-              if (showMetaDialog) {
-                  AlertDialog(
-                      onDismissRequest = { showMetaDialog = false },
-                      title = { Text("Official Details (Optional)") },
-                      text = {
-                          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                              Row(verticalAlignment = Alignment.CenterVertically) {
-                                  Checkbox(checked = includeEngineer, onCheckedChange = { includeEngineer = it })
-                                  Text("Include Engineer Name")
-                              }
-                              if (includeEngineer) {
-                                  OutlinedTextField(
-                                      value = engineerName,
-                                      onValueChange = { engineerName = it },
-                                      label = { Text("Engineer Name") },
-                                      singleLine = true
-                                  )
-                              }
-                              Row(verticalAlignment = Alignment.CenterVertically) {
-                                  Checkbox(checked = includeLocation, onCheckedChange = { includeLocation = it })
-                                  Text("Include Location")
-                              }
-                              if (includeLocation) {
-                                  OutlinedTextField(
-                                      value = locationText,
-                                      onValueChange = { locationText = it },
-                                      label = { Text("Location") },
-                                      singleLine = true
-                                  )
-                              }
-                          }
-                      },
-                      confirmButton = {
-                          Button(onClick = { showMetaDialog = false }) { Text("Done") }
-                      }
-                  )
-              }
-
               if (periodSummary != null) {
                   PeriodReportScreen(
                       summary = periodSummary!!,
-                      includeEngineer = includeEngineer,
-                      engineerName = engineerName,
-                      includeLocation = includeLocation,
-                      locationText = locationText,
-                      onEditMeta = { showMetaDialog = true },
                       onBack = { periodSummary = null },
                       onExport = { fmt, asTable ->
                           val s = periodSummary!!
@@ -1233,8 +1198,6 @@ jobs:
                               facilityTitle = "Kundah Power House 2",
                               reportLabel = s.reportLabel,
                               subjectText = s.subjectText,
-                              engineerName = if (includeEngineer) engineerName else "",
-                              locationText = if (includeLocation) locationText else "",
                               sections = s.sections,
                               asTable = asTable
                           )
@@ -1279,7 +1242,22 @@ jobs:
                       },
                       onExport = { fmt, rep, entries ->
                           val mName = Month.of(rep.month).getDisplayName(TextStyle.FULL, Locale.getDefault())
-                          val sec = listOf(GroupedMonthSection(rep.year, rep.month, "$mName ${rep.year}", entries))
+                          val sec = listOf(
+                              GroupedMonthSection(
+                                  year = rep.year,
+                                  month = rep.month,
+                                  monthLabel = "$mName ${rep.year}",
+                                  days = listOf(
+                                      DayReportBlock(
+                                          dateString = rep.dateString,
+                                          title = rep.title,
+                                          engineerName = rep.engineerName,
+                                          location = rep.location,
+                                          entries = entries
+                                      )
+                                  )
+                              )
+                          )
                           launchSavePicker(
                               format = fmt,
                               defaultName = "KPH2_${rep.dateString}",
@@ -1291,14 +1269,27 @@ jobs:
                       },
                       onShare = { rep, entries ->
                           val mName = Month.of(rep.month).getDisplayName(TextStyle.FULL, Locale.getDefault())
-                          val sec = listOf(GroupedMonthSection(rep.year, rep.month, "$mName ${rep.year}", entries))
+                          val sec = listOf(
+                              GroupedMonthSection(
+                                  year = rep.year,
+                                  month = rep.month,
+                                  monthLabel = "$mName ${rep.year}",
+                                  days = listOf(
+                                      DayReportBlock(
+                                          dateString = rep.dateString,
+                                          title = rep.title,
+                                          engineerName = rep.engineerName,
+                                          location = rep.location,
+                                          entries = entries
+                                      )
+                                  )
+                              )
+                          )
                           ReportExporter.shareGroupedTempPdf(
                               context = context,
                               facilityTitle = "Kundah Power House 2",
                               reportLabel = "Daily Maintenance Report (${rep.dateString})",
                               subjectText = rep.title,
-                              engineerName = if (includeEngineer) engineerName else "",
-                              locationText = if (includeLocation) locationText else "",
                               sections = sec,
                               asTable = rep.isTabular
                           )
@@ -1315,7 +1306,6 @@ jobs:
                       onDateSelected = { openDate(it, forceEdit = false) },
                       onNewToday = { openDate(today, forceEdit = true) },
                       onSelectPeriod = { buildPeriodReport(it) },
-                      onOpenMeta = { showMetaDialog = true },
                       onBackup = { backupLauncher.launch("Km_Maintenance_Backup_${today}.json") },
                       onRestore = { restoreLauncher.launch(arrayOf("application/json", "*/*")) }
                   )
@@ -1334,7 +1324,6 @@ jobs:
               onDateSelected: (LocalDate) -> Unit,
               onNewToday: () -> Unit,
               onSelectPeriod: (String) -> Unit,
-              onOpenMeta: () -> Unit,
               onBackup: () -> Unit,
               onRestore: () -> Unit
           ) {
@@ -1364,19 +1353,8 @@ jobs:
                                           )
                                       }
                                       HorizontalDivider()
-                                      DropdownMenuItem(
-                                          text = { Text("Engineer & Location (Optional)") },
-                                          onClick = { showMenu = false; onOpenMeta() }
-                                      )
-                                      HorizontalDivider()
-                                      DropdownMenuItem(
-                                          text = { Text("Backup All Reports") },
-                                          onClick = { showMenu = false; onBackup() }
-                                      )
-                                      DropdownMenuItem(
-                                          text = { Text("Restore Backup") },
-                                          onClick = { showMenu = false; onRestore() }
-                                      )
+                                      DropdownMenuItem(text = { Text("Backup All Reports") }, onClick = { showMenu = false; onBackup() })
+                                      DropdownMenuItem(text = { Text("Restore Backup") }, onClick = { showMenu = false; onRestore() })
                                   }
                               }
                           }
@@ -1404,20 +1382,13 @@ jobs:
                                   modifier = Modifier
                                       .fillMaxWidth()
                                       .padding(vertical = 4.dp)
-                                      .background(
-                                          if (year == selectedYear) Color(0xFF1976D2) else Color.White,
-                                          RoundedCornerShape(6.dp)
-                                      )
+                                      .background(if (year == selectedYear) Color(0xFF1976D2) else Color.White, RoundedCornerShape(6.dp))
                                       .border(1.dp, Color.Gray, RoundedCornerShape(6.dp))
                                       .clickable { onYearSelected(year) }
                                       .padding(vertical = 8.dp),
                                   contentAlignment = Alignment.Center
                               ) {
-                                  Text(
-                                      text = year.toString(),
-                                      color = if (year == selectedYear) Color.White else Color.Black,
-                                      fontWeight = FontWeight.Bold
-                                  )
+                                  Text(year.toString(), color = if (year == selectedYear) Color.White else Color.Black, fontWeight = FontWeight.Bold)
                               }
                               if (year == selectedYear) {
                                   monthNames.forEach { (mNum, mName) ->
@@ -1515,6 +1486,8 @@ jobs:
           ) {
               val context = LocalContext.current
               var title by remember(report.dateString) { mutableStateOf(report.title) }
+              var engineerName by remember(report.dateString) { mutableStateOf(report.engineerName) }
+              var location by remember(report.dateString) { mutableStateOf(report.location) }
               var isTabular by remember(report.dateString) { mutableStateOf(report.isTabular) }
               val entries = remember(report.dateString) {
                   mutableStateListOf<ReportEntry>().apply {
@@ -1575,9 +1548,7 @@ jobs:
                               pendingOcrText = null
                           }) { Text("Paste into Line") }
                       },
-                      dismissButton = {
-                          TextButton(onClick = { pendingOcrText = null }) { Text("Cancel") }
-                      }
+                      dismissButton = { TextButton(onClick = { pendingOcrText = null }) { Text("Cancel") } }
                   )
               }
 
@@ -1587,6 +1558,7 @@ jobs:
                   var rowsText by remember(rowIdx) {
                       mutableStateOf(currentTable.rows.joinToString("\n") { it.joinToString(" | ") })
                   }
+                  var alignment by remember(rowIdx) { mutableStateOf(currentTable.alignment) }
                   AlertDialog(
                       onDismissRequest = { tableEditorIndex = null },
                       title = { Text("Custom Table (Line ${rowIdx + 1})") },
@@ -1597,11 +1569,20 @@ jobs:
                                   onValueChange = { headersText = it },
                                   label = { Text("Columns (comma separated)") }
                               )
+                              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                  listOf("LEFT", "CENTER", "RIGHT").forEach { a ->
+                                      FilterChip(
+                                          selected = alignment == a,
+                                          onClick = { alignment = a },
+                                          label = { Text(a) }
+                                      )
+                                  }
+                              }
                               OutlinedTextField(
                                   value = rowsText,
                                   onValueChange = { rowsText = it },
                                   label = { Text("Rows (| separates cells, new line per row)") },
-                                  modifier = Modifier.height(140.dp)
+                                  modifier = Modifier.height(130.dp)
                               )
                           }
                       },
@@ -1612,18 +1593,18 @@ jobs:
                                   val parts = line.split("|").map { it.trim() }
                                   headers.indices.map { ci -> parts.getOrElse(ci) { "" } }
                               }
-                              entries[rowIdx] = entries[rowIdx].copy(customTable = CustomTableData(headers, rows))
+                              entries[rowIdx] = entries[rowIdx].copy(customTable = CustomTableData(headers, rows, alignment))
                               tableEditorIndex = null
                           }) { Text("Save Table") }
                       },
-                      dismissButton = {
-                          TextButton(onClick = { tableEditorIndex = null }) { Text("Cancel") }
-                      }
+                      dismissButton = { TextButton(onClick = { tableEditorIndex = null }) { Text("Cancel") } }
                   )
               }
 
               fun currentReport(): MaintenanceReport = report.copy(
                   title = title,
+                  engineerName = engineerName.trim(),
+                  location = location.trim(),
                   isTabular = isTabular,
                   entriesJson = EntryCodec.encode(entries)
               )
@@ -1677,6 +1658,24 @@ jobs:
                                   singleLine = true
                               )
                           }
+                          item {
+                              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  OutlinedTextField(
+                                      value = engineerName,
+                                      onValueChange = { engineerName = it },
+                                      label = { Text("Engineer (Optional)") },
+                                      modifier = Modifier.weight(1f),
+                                      singleLine = true
+                                  )
+                                  OutlinedTextField(
+                                      value = location,
+                                      onValueChange = { location = it },
+                                      label = { Text("Location (Optional)") },
+                                      modifier = Modifier.weight(1f),
+                                      singleLine = true
+                                  )
+                              }
+                          }
 
                           items(entries.indices.toList(), key = { idx -> "$idx-${entries[idx].slNo}" }) { idx ->
                               val e = entries[idx]
@@ -1704,9 +1703,9 @@ jobs:
                                           Icon(Icons.Default.TableChart, contentDescription = "Custom Table")
                                       }
                                   }
-                                  if (e.customTable != null) {
+                                  e.customTable?.let { tbl ->
                                       Text(
-                                          text = "Custom Table attached (${e.customTable.rows.size} row(s))",
+                                          text = "Custom Table (${tbl.rows.size} row(s), ${tbl.alignment})",
                                           fontSize = 12.sp,
                                           color = Color(0xFF123456),
                                           modifier = Modifier.padding(start = 34.dp, top = 2.dp)
@@ -1736,7 +1735,14 @@ jobs:
                           }
                       } else {
                           item {
-                              Text(title.ifBlank { "Maintenance Report" }, fontWeight = FontWeight.Bold, fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                              Text(title.ifBlank { "Maintenance Report" }, fontWeight = FontWeight.Bold, fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                              val meta = listOfNotNull(
+                                  engineerName.takeIf { it.isNotBlank() }?.let { "Engineer: $it" },
+                                  location.takeIf { it.isNotBlank() }?.let { "Location: $it" }
+                              ).joinToString("  |  ")
+                              if (meta.isNotBlank()) {
+                                  Text(meta, fontSize = 12.sp, color = Color(0xFF123456), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp))
+                              }
                               HorizontalDivider()
                           }
                           items(entries.indices.toList()) { idx ->
@@ -1764,11 +1770,6 @@ jobs:
           @Composable
           fun PeriodReportScreen(
               summary: PeriodSummary,
-              includeEngineer: Boolean,
-              engineerName: String,
-              includeLocation: Boolean,
-              locationText: String,
-              onEditMeta: () -> Unit,
               onBack: () -> Unit,
               onExport: (String, Boolean) -> Unit,
               onShare: (Boolean) -> Unit
@@ -1782,7 +1783,6 @@ jobs:
                               IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") }
                           },
                           actions = {
-                              IconButton(onClick = onEditMeta) { Icon(Icons.Default.Badge, contentDescription = "Engineer/Location") }
                               TextButton(onClick = { isTabular = !isTabular }) { Text(if (isTabular) "Statement" else "Table View") }
                           }
                       )
@@ -1814,16 +1814,6 @@ jobs:
                           }
                       }
 
-                      if (includeEngineer || includeLocation) {
-                          item {
-                              val meta = listOfNotNull(
-                                  if (includeEngineer) "Engineer: $engineerName" else null,
-                                  if (includeLocation) "Location: $locationText" else null
-                              ).joinToString("  |  ")
-                              Text(meta, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF123456))
-                          }
-                      }
-
                       if (summary.subjectText.isNotBlank()) {
                           item {
                               Box(
@@ -1845,10 +1835,30 @@ jobs:
                                   modifier = Modifier.fillMaxWidth().background(Color(0xFFDCE7F3), RoundedCornerShape(4.dp)).padding(vertical = 6.dp)
                               )
                           }
-                          items(sec.entries) { e ->
-                              Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                  Text("${e.slNo}.", fontWeight = FontWeight.Bold, modifier = Modifier.width(32.dp))
-                                  Text(RichTextHelper.toAnnotatedString(e.description), modifier = Modifier.weight(1f))
+                          sec.days.forEach { dayBlock ->
+                              item {
+                                  Column(
+                                      modifier = Modifier
+                                          .fillMaxWidth()
+                                          .background(Color(0xFFF3F6FA), RoundedCornerShape(6.dp))
+                                          .padding(horizontal = 10.dp, vertical = 6.dp)
+                                  ) {
+                                      val hdr = if (dayBlock.title.isNotBlank()) "${dayBlock.dateString} — ${dayBlock.title}" else dayBlock.dateString
+                                      Text(hdr, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF123456))
+                                      val meta = listOfNotNull(
+                                          dayBlock.engineerName.takeIf { it.isNotBlank() }?.let { "Engineer: $it" },
+                                          dayBlock.location.takeIf { it.isNotBlank() }?.let { "Location: $it" }
+                                      ).joinToString("  |  ")
+                                      if (meta.isNotBlank()) {
+                                          Text(meta, fontSize = 11.sp, color = Color.DarkGray)
+                                      }
+                                  }
+                              }
+                              items(dayBlock.entries) { e ->
+                                  Row(modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 3.dp, bottom = 3.dp)) {
+                                      Text("${e.slNo}.", fontWeight = FontWeight.Bold, modifier = Modifier.width(30.dp))
+                                      Text(RichTextHelper.toAnnotatedString(e.description), modifier = Modifier.weight(1f))
+                                  }
                               }
                           }
                       }
