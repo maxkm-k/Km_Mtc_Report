@@ -94,8 +94,8 @@ jobs:
                   applicationId = "com.example.km_maintenance"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 11
-                  versionName = "1.10"
+                  versionCode = 12
+                  versionName = "1.11"
               }
 
               buildTypes {
@@ -607,26 +607,25 @@ jobs:
                   bodyPaint: Paint,
                   boldPaint: Paint
               ): List<Pair<List<TextSegment>, Boolean>> {
-                  data class Token(val word: String, val isBold: Boolean)
-                  val tokens = mutableListOf<Token>()
+                  val tokens = mutableListOf<TextSegment>()
                   segments.forEach { seg ->
                       seg.text.split(Regex("\\s+")).filter { it.isNotEmpty() }.forEach { w ->
-                          tokens.add(Token(w, seg.isBold))
+                          tokens.add(TextSegment(w, seg.isBold))
                       }
                   }
                   if (tokens.isEmpty()) return listOf(emptyList<TextSegment>() to false)
 
                   val lines = mutableListOf<Pair<List<TextSegment>, Boolean>>()
-                  var cur = mutableListOf<Token>()
+                  var cur = mutableListOf<TextSegment>()
                   var curW = 0f
                   val spaceW = bodyPaint.measureText(" ")
 
                   for (tok in tokens) {
                       val p = if (tok.isBold) boldPaint else bodyPaint
-                      val w = p.measureText(tok.word)
+                      val w = p.measureText(tok.text)
                       val nextW = if (cur.isEmpty()) w else curW + spaceW + w
                       if (cur.isNotEmpty() && nextW > maxWidth) {
-                          lines.add(cur.map { TextSegment(it.word, it.isBold) } to true)
+                          lines.add(cur.toList() to true)
                           cur = mutableListOf(tok)
                           curW = w
                       } else {
@@ -635,7 +634,7 @@ jobs:
                       }
                   }
                   if (cur.isNotEmpty()) {
-                      lines.add(cur.map { TextSegment(it.word, it.isBold) } to false)
+                      lines.add(cur.toList() to false)
                   }
                   return lines
               }
@@ -655,22 +654,22 @@ jobs:
                       var x = startX
                       words.forEachIndexed { i, tok ->
                           val p = if (tok.isBold) boldPaint else bodyPaint
-                          canvas.drawText(tok.word, x, y, p)
-                          x += p.measureText(tok.word)
+                          canvas.drawText(tok.text, x, y, p)
+                          x += p.measureText(tok.text)
                           if (i < words.lastIndex) x += bodyPaint.measureText(" ")
                       }
                       return
                   }
                   val totalWordW = words.sumOf { tok ->
                       val p = if (tok.isBold) boldPaint else bodyPaint
-                      p.measureText(tok.word).toDouble()
+                      p.measureText(tok.text).toDouble()
                   }.toFloat()
                   val gap = ((maxWidth - totalWordW) / (words.size - 1)).coerceAtLeast(bodyPaint.measureText(" ") * 0.6f)
                   var x = startX
                   words.forEachIndexed { i, tok ->
                       val p = if (tok.isBold) boldPaint else bodyPaint
-                      canvas.drawText(tok.word, x, y, p)
-                      x += p.measureText(tok.word)
+                      canvas.drawText(tok.text, x, y, p)
+                      x += p.measureText(tok.text)
                       if (i < words.lastIndex) x += gap
                   }
               }
