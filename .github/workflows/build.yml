@@ -94,8 +94,8 @@ jobs:
                   applicationId = "com.example.km_maintenance"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 6
-                  versionName = "1.5"
+                  versionCode = 7
+                  versionName = "1.6"
               }
 
               buildTypes {
@@ -227,7 +227,7 @@ jobs:
           data class CustomTableData(
               val headers: List<String> = listOf("Parameter", "Value", "Remarks"),
               val rows: List<List<String>> = listOf(listOf("", "", "")),
-              val alignment: String = "LEFT" // LEFT, CENTER, RIGHT
+              val alignment: String = "LEFT"
           )
 
           data class ReportEntry(
@@ -243,13 +243,13 @@ jobs:
               val title: String,
               val engineerName: String,
               val location: String,
-              val entries: List<ReportEntry> // Sl. No 1..N within this day
+              val entries: List<ReportEntry>
           )
 
           data class GroupedMonthSection(
               val year: Int,
               val month: Int,
-              val monthLabel: String, // e.g., "December 2026"
+              val monthLabel: String,
               val days: List<DayReportBlock>
           )
 
@@ -574,7 +574,6 @@ jobs:
           import android.net.Uri
           import androidx.core.content.FileProvider
           import com.example.km_maintenance.data.GroupedMonthSection
-          import com.example.km_maintenance.data.ReportEntry
           import org.apache.poi.xssf.usermodel.XSSFWorkbook
           import org.apache.poi.xwpf.usermodel.ParagraphAlignment
           import org.apache.poi.xwpf.usermodel.XWPFDocument
@@ -738,7 +737,8 @@ jobs:
                                   y += 18f
                               }
 
-                              e.customTable?.let { tbl ->
+                              val tbl = e.customTable
+                              if (tbl != null) {
                                   val cols = tbl.headers.size.coerceAtLeast(1)
                                   val colW = 485f / cols
                                   val align = paintAlignFor(tbl.alignment)
@@ -1677,7 +1677,7 @@ jobs:
                               }
                           }
 
-                          items(entries.indices.toList(), key = { idx -> "$idx-${entries[idx].slNo}" }) { idx ->
+                          items(entries.size, key = { idx -> "${report.dateString}_$idx" }) { idx ->
                               val e = entries[idx]
                               Column(modifier = Modifier.fillMaxWidth()) {
                                   Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1703,7 +1703,8 @@ jobs:
                                           Icon(Icons.Default.TableChart, contentDescription = "Custom Table")
                                       }
                                   }
-                                  e.customTable?.let { tbl ->
+                                  val tbl = e.customTable
+                                  if (tbl != null) {
                                       Text(
                                           text = "Custom Table (${tbl.rows.size} row(s), ${tbl.alignment})",
                                           fontSize = 12.sp,
@@ -1745,7 +1746,7 @@ jobs:
                               }
                               HorizontalDivider()
                           }
-                          items(entries.indices.toList()) { idx ->
+                          items(entries.size) { idx ->
                               val e = entries[idx]
                               Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                                   Text("${idx + 1}.", fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
@@ -1854,7 +1855,8 @@ jobs:
                                       }
                                   }
                               }
-                              items(dayBlock.entries) { e ->
+                              items(dayBlock.entries.size) { eIdx ->
+                                  val e = dayBlock.entries[eIdx]
                                   Row(modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 3.dp, bottom = 3.dp)) {
                                       Text("${e.slNo}.", fontWeight = FontWeight.Bold, modifier = Modifier.width(30.dp))
                                       Text(RichTextHelper.toAnnotatedString(e.description), modifier = Modifier.weight(1f))
