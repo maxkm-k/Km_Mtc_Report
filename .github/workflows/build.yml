@@ -94,8 +94,8 @@ jobs:
                   applicationId = "com.example.km_maintenance"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 2
-                  versionName = "1.1"
+                  versionCode = 3
+                  versionName = "1.2"
               }
 
               buildTypes {
@@ -149,6 +149,7 @@ jobs:
               ksp("androidx.room:room-compiler:$roomVersion")
 
               implementation("org.apache.poi:poi-ooxml:5.2.5")
+              implementation("com.google.mlkit:text-recognition:16.0.1")
           }
           EOF
 
@@ -289,6 +290,43 @@ jobs:
                               "km_maintenance_db"
                           ).build().also { INSTANCE = it }
                       }
+                  }
+              }
+          }
+          EOF
+
+          cat <<'EOF' > app/src/main/java/com/example/km_maintenance/utils/OcrHelper.kt
+          package com.example.km_maintenance.utils
+
+          import android.content.Context
+          import android.net.Uri
+          import com.google.mlkit.vision.common.InputImage
+          import com.google.mlkit.vision.text.TextRecognition
+          import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+
+          object OcrHelper {
+              fun extractLines(
+                  context: Context,
+                  imageUri: Uri,
+                  onResult: (List<String>) -> Unit,
+                  onError: (String) -> Unit
+              ) {
+                  try {
+                      val image = InputImage.fromFilePath(context, imageUri)
+                      val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                      recognizer.process(image)
+                          .addOnSuccessListener { visionText ->
+                              val lines = visionText.text
+                                  .lines()
+                                  .map { it.trim() }
+                                  .filter { it.isNotEmpty() }
+                              onResult(lines)
+                          }
+                          .addOnFailureListener { e ->
+                              onError(e.message ?: "Failed to read text from image")
+                          }
+                  } catch (e: Exception) {
+                      onError(e.message ?: "Unable to open image")
                   }
               }
           }
@@ -542,6 +580,7 @@ jobs:
           import androidx.compose.material.icons.filled.Add
           import androidx.compose.material.icons.filled.ArrowBack
           import androidx.compose.material.icons.filled.Edit
+          import androidx.compose.material.icons.filled.Image
           import androidx.compose.material.icons.filled.Share
           import androidx.compose.material3.*
           import androidx.compose.runtime.*
@@ -557,6 +596,7 @@ jobs:
           import com.example.km_maintenance.data.EntryCodec
           import com.example.km_maintenance.data.MaintenanceReport
           import com.example.km_maintenance.data.ReportEntry
+          import com.example.km_maintenance.utils.OcrHelper
           import com.example.km_maintenance.utils.ReportExporter
           import kotlinx.coroutines.launch
           import java.time.LocalDate
@@ -1000,12 +1040,41 @@ jobs:
               onExport: (String, MaintenanceReport, List<ReportEntry>) -> Unit,
               onShare: (MaintenanceReport, List<ReportEntry>) -> Unit
           ) {
+              val context = LocalContext.current
               var title by remember(report.dateString) { mutableStateOf(report.title) }
               var isTabular by remember(report.dateString) { mutableStateOf(report.isTabular) }
               val entries = remember(report.dateString) {
                   mutableStateListOf<ReportEntry>().apply {
                       val loaded = EntryCodec.decode(report.entriesJson)
                       if (loaded.isEmpty()) add(ReportEntry(1, "")) else addAll(loaded)
+                  }
+              }
+
+              val pickImageLauncher = rememberLauncherForActivityResult(
+                  ActivityResultContracts.GetContent()
+              ) { uri ->
+                  if (uri != null) {
+                      OcrHelper.extractLines(
+                          context = context,
+                          imageUri = uri,
+                          onResult = { lines ->
+                              if (lines.isEmpty()) {
+                                  Toast.makeText(context, "No text found in image", Toast.LENGTH_SHORT).show()
+                              } else {
+                                  if (entries.size == 1 && entries[0].description.isBlank()) {
+                                      entries.clear()
+                                  }
+                                  val startNo = entries.size + 1
+                                  lines.forEachIndexed { idx, line ->
+                                      entries.add(ReportEntry(startNo + idx, line))
+                                  }
+                                  Toast.makeText(context, "Copied ${lines.size} line(s) from image", Toast.LENGTH_SHORT).show()
+                              }
+                          },
+                          onError = { err ->
+                              Toast.makeText(context, "OCR error: $err", Toast.LENGTH_SHORT).show()
+                          }
+                      )
                   }
               }
 
@@ -1101,9 +1170,16 @@ jobs:
                           }
 
                           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                              TextButton(onClick = { entries.add(ReportEntry(entries.size + 1, "")) }) {
-                                  Icon(Icons.Default.Add, contentDescription = null)
-                                  Text("Add Line")
+                              Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                  TextButton(onClick = { entries.add(ReportEntry(entries.size + 1, "")) }) {
+                                      Icon(Icons.Default.Add, contentDescription = null)
+                                      Text("Add Line")
+                                  }
+                                  TextButton(onClick = { pickImageLauncher.launch("image/*") }) {
+                                      Icon(Icons.Default.Image, contentDescription = null)
+                                      Spacer(Modifier.width(4.dp))
+                                      Text("OCR Image")
+                                  }
                               }
                               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                   OutlinedButton(onClick = { onSave(currentReport(), false) }) { Text("Save Draft") }
