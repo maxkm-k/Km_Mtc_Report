@@ -94,8 +94,8 @@ jobs:
                   applicationId = "com.example.km_maintenance"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 7
-                  versionName = "1.6"
+                  versionCode = 8
+                  versionName = "1.7"
               }
 
               buildTypes {
@@ -826,7 +826,7 @@ jobs:
                               dayBlock.location.takeIf { it.isNotBlank() }?.let { "Location: $it" }
                           ).joinToString(" | ")
                           if (meta.isNotBlank()) {
-                              doc.createParagraph().createRun().apply { setText(meta); fontSize = 9.5 }
+                              doc.createParagraph().createRun().apply { setText(meta); fontSize = 10 }
                           }
                           if (asTable) {
                               val table = doc.createTable(dayBlock.entries.size + 1, 3)
