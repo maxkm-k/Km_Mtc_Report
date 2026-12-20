@@ -94,8 +94,8 @@ jobs:
                   applicationId = "com.example.km_maintenance"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 10
-                  versionName = "1.9"
+                  versionCode = 11
+                  versionName = "1.10"
               }
 
               buildTypes {
@@ -734,7 +734,6 @@ jobs:
 
                   val contentLeft = 36f
                   val contentRight = 559f
-                  val contentWidth = contentRight - contentLeft
 
                   fun ensureSpace(needed: Float) {
                       if (y + needed > 786f) {
