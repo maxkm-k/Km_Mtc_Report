@@ -96,8 +96,8 @@ jobs:
                   applicationId = "com.example.km_maintenance"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 15
-                  versionName = "1.14"
+                  versionCode = 16
+                  versionName = "1.15"
               }
 
               buildTypes {
@@ -297,7 +297,7 @@ jobs:
           @Entity(tableName = "maintenance_reports")
           data class MaintenanceReport(
               @PrimaryKey val reportId: String,
-              val dateString: String, // ISO yyyy-MM-dd for sorting/queries
+              val dateString: String,
               val year: Int,
               val month: Int,
               val day: Int,
@@ -921,26 +921,28 @@ jobs:
                               }
 
                               repItem.entries.forEach { e ->
-                                  val segs = RichTextHelper.parseSegments(e.description)
+                                  val paragraphs = e.description.split('\n')
                                   val descWidth = if (asTable) 355f else 486f
-                                  val wrapped = wrapJustifiedLines(segs, descWidth, bodyPaint, boldPaint)
-                                  val rowHeight = (wrapped.size * 15.5f + 8f).coerceAtLeast(22f)
+                                  val allWrapped = paragraphs.flatMap { para ->
+                                      wrapJustifiedLines(RichTextHelper.parseSegments(para), descWidth, bodyPaint, boldPaint)
+                                  }
+                                  val rowHeight = (allWrapped.size * 15.5f + 8f).coerceAtLeast(22f)
                                   ensureSpace(rowHeight + 6f)
 
                                   if (asTable) {
                                       canvas.drawRect(contentLeft, y - 12f, contentRight, y + rowHeight - 10f, gridPaint)
                                       canvas.drawText(e.slNo.toString(), contentLeft + 12f, y + 2f, boldPaint)
-                                      wrapped.forEachIndexed { li, (words, just) ->
+                                      allWrapped.forEachIndexed { li, (words, just) ->
                                           drawJustifiedLine(canvas, words, just, contentLeft + 56f, descWidth, y + 2f + li * 15.5f, bodyPaint, boldPaint)
                                       }
                                       canvas.drawText(e.remarks.take(16), contentRight - 95f, y + 2f, bodyPaint)
                                       y += rowHeight
                                   } else {
                                       canvas.drawText("${e.slNo}.", contentLeft + 6f, y + 2f, boldPaint)
-                                      wrapped.forEachIndexed { li, (words, just) ->
+                                      allWrapped.forEachIndexed { li, (words, just) ->
                                           drawJustifiedLine(canvas, words, just, contentLeft + 36f, descWidth, y + 2f + li * 15.5f, bodyPaint, boldPaint)
                                       }
-                                      y += wrapped.size * 15.5f + 5f
+                                      y += allWrapped.size * 15.5f + 5f
                                   }
 
                                   val tbl = e.customTable
@@ -1075,11 +1077,16 @@ jobs:
                                   }
                               } else {
                                   repItem.entries.forEach { e ->
-                                      val p = doc.createParagraph()
-                                      p.alignment = ParagraphAlignment.BOTH
-                                      p.createRun().apply { setText("${e.slNo}. "); isBold = true }
-                                      RichTextHelper.parseSegments(e.description).forEach { seg ->
-                                          p.createRun().apply { setText(seg.text); isBold = seg.isBold }
+                                      val paras = e.description.split('\n')
+                                      paras.forEachIndexed { pi, para ->
+                                          val p = doc.createParagraph()
+                                          p.alignment = ParagraphAlignment.BOTH
+                                          if (pi == 0) {
+                                              p.createRun().apply { setText("${e.slNo}. "); isBold = true }
+                                          }
+                                          RichTextHelper.parseSegments(para).forEach { seg ->
+                                              p.createRun().apply { setText(seg.text); isBold = seg.isBold }
+                                          }
                                       }
                                   }
                               }
@@ -2044,8 +2051,12 @@ jobs:
                       entries.forEach { add(TextFieldValue(it.description)) }
                   }
               }
-              val focusRequesters = remember(report.reportId) { mutableStateListOf<FocusRequester>() }
-              var pendingFocusIdx by remember { mutableStateOf<Int?>(null) }
+              val focusRequesters = remember(report.reportId) {
+                  mutableStateListOf<FocusRequester>().apply {
+                      entries.forEach { _ -> add(FocusRequester()) }
+                  }
+              }
+              var pendingFocus by remember { mutableStateOf<Pair<Int, Int>?>(null) }
               var pendingOcrText by remember { mutableStateOf<String?>(null) }
 
               fun syncFieldsFromEntries() {
@@ -2057,12 +2068,38 @@ jobs:
                   }
               }
 
-              LaunchedEffect(pendingFocusIdx) {
-                  val target = pendingFocusIdx
-                  if (target != null && target in focusRequesters.indices) {
-                      focusRequesters[target].requestFocus()
-                      pendingFocusIdx = null
+              LaunchedEffect(pendingFocus) {
+                  val target = pendingFocus
+                  if (target != null) {
+                      val (idx, cursorPos) = target
+                      if (idx in focusRequesters.indices) {
+                          focusRequesters[idx].requestFocus()
+                          if (idx in fieldStates.indices) {
+                              val txt = fieldStates[idx].text
+                              val safePos = cursorPos.coerceIn(0, txt.length)
+                              fieldStates[idx] = TextFieldValue(txt, TextRange(safePos))
+                          }
+                      }
+                      pendingFocus = null
                   }
+              }
+
+              fun splitLineAtCursor(idx: Int) {
+                  if (idx !in entries.indices || idx !in fieldStates.indices) return
+                  val curVal = fieldStates[idx]
+                  val text = curVal.text
+                  val cursor = curVal.selection.start.coerceIn(0, text.length)
+                  val before = text.substring(0, cursor)
+                  val after = text.substring(cursor)
+
+                  fieldStates[idx] = TextFieldValue(before, TextRange(before.length))
+                  entries[idx] = entries[idx].copy(description = before)
+
+                  val nextIdx = idx + 1
+                  entries.add(nextIdx, ReportEntry(nextIdx + 1, after))
+                  fieldStates.add(nextIdx, TextFieldValue(after, TextRange(0)))
+                  focusRequesters.add(nextIdx, FocusRequester())
+                  pendingFocus = nextIdx to 0
               }
 
               fun normalizeEntriesForSave() {
@@ -2243,19 +2280,7 @@ jobs:
                                           value = tfv,
                                           onValueChange = { newVal ->
                                               val text = newVal.text
-                                              if (text.contains("\n")) {
-                                                  val cursor = newVal.selection.start.coerceIn(0, text.length)
-                                                  val nlPos = text.lastIndexOf('\n', (cursor - 1).coerceAtLeast(0)).let { if (it >= 0) it else text.indexOf('\n') }
-                                                  val before = text.substring(0, nlPos).trimEnd('\r')
-                                                  val after = text.substring((nlPos + 1).coerceAtMost(text.length)).trimStart('\r')
-                                                  fieldStates[idx] = TextFieldValue(before, TextRange(before.length))
-                                                  entries[idx] = entries[idx].copy(description = before)
-                                                  val nextIdx = idx + 1
-                                                  entries.add(nextIdx, ReportEntry(nextIdx + 1, after))
-                                                  fieldStates.add(nextIdx, TextFieldValue(after, TextRange(after.length)))
-                                                  focusRequesters.add(nextIdx, FocusRequester())
-                                                  pendingFocusIdx = nextIdx
-                                              } else {
+                                              if (idx in entries.indices && idx in fieldStates.indices) {
                                                   fieldStates[idx] = newVal
                                                   entries[idx] = entries[idx].copy(description = text)
                                               }
@@ -2263,8 +2288,11 @@ jobs:
                                           placeholder = { Text("Enter work (use **word** for bold)...") },
                                           modifier = Modifier.weight(1f).focusRequester(fr)
                                       )
+                                      IconButton(onClick = { splitLineAtCursor(idx) }) {
+                                          Icon(Icons.Default.KeyboardReturn, contentDescription = "New Line", tint = Color(0xFF123456))
+                                      }
                                       IconButton(onClick = {
-                                          val cur = fieldStates[idx].text
+                                          val cur = fieldStates.getOrElse(idx) { TextFieldValue("") }.text
                                           val updated = if (cur.contains("**")) {
                                               RichTextHelper.stripBoldMarkers(cur)
                                           } else if (cur.isBlank()) {
@@ -2307,9 +2335,11 @@ jobs:
                               Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                   Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                       OutlinedButton(onClick = {
-                                          entries.add(ReportEntry(entries.size + 1, ""))
+                                          val nextIdx = entries.size
+                                          entries.add(ReportEntry(nextIdx + 1, ""))
                                           fieldStates.add(TextFieldValue(""))
                                           focusRequesters.add(FocusRequester())
+                                          pendingFocus = nextIdx to 0
                                       }) {
                                           Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                           Spacer(Modifier.width(4.dp))
